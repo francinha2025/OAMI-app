@@ -874,6 +874,10 @@
     "adminReminders": { "schema": "AdminReminder", "description": "RH/Admin reminders" },
     "treasury_transactions": { "description": "Treasury income and expense transactions" },
     "treasury_receipts": { "description": "Treasury receipts issued" },
-    "system_logs": { "description": "System event audit logs" }
+    "system_logs": { "description": "System event audit logs" },
+    "diaper_elderly_usage": { "description": "Per-elderly diaper usage configuration" },
+    "diaper_daily_consumption_logs": { "description": "Daily diaper consumption logs per elderly" },
+    "diaper_stock_entries": { "description": "Manual diaper stock entries and donations" },
+    "diaper_stock_panel_config": { "description": "Integrated diaper stock panel customization, overrides and shortcut pin state" }
   }
 }

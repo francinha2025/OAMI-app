@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Heart, 
@@ -34,7 +34,15 @@ import {
   PackagePlus,
   Box,
   TrendingDown,
-  X
+  X,
+  Pin,
+  PinOff,
+  Sliders,
+  RotateCcw,
+  ExternalLink,
+  CheckSquare,
+  Square,
+  Save
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -57,7 +65,8 @@ import {
   DiaperFinalPacking,
   DiaperConsumptionLog,
   DiaperStockEntry,
-  DiaperDonation
+  DiaperDonation,
+  DiaperStockPanelConfig
 } from '../types';
 import { generateModernPDF } from '../lib/pdfUtils';
 import { generateModernWord } from '../lib/wordUtils';
@@ -72,6 +81,9 @@ interface DiaperConsumptionTabProps {
   finalPackings?: DiaperFinalPacking[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
   isCaregiverMode?: boolean;
+  onNavigateProductionTab?: (tab: 'raw' | 'wip' | 'final' | 'dashboard' | 'donations' | 'beneficiaries' | 'consumption') => void;
+  focusStockPanelTrigger?: number;
+  openEditorTrigger?: number;
 }
 
 const DIAPERS_PER_PACKAGE = 14;
@@ -82,7 +94,10 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
   elderly = [],
   finalPackings = [],
   showToast,
-  isCaregiverMode = false
+  isCaregiverMode = false,
+  onNavigateProductionTab,
+  focusStockPanelTrigger,
+  openEditorTrigger
 }) => {
   const isCaregiverUser = Boolean(
     isCaregiverMode ||
@@ -113,7 +128,42 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
   const [dailyLogs, setDailyLogs] = useState<DiaperConsumptionLog[]>([]);
   const [stockEntries, setStockEntries] = useState<DiaperStockEntry[]>([]);
   const [donationsList, setDonationsList] = useState<DiaperDonation[]>([]);
+  const [panelConfig, setPanelConfig] = useState<DiaperStockPanelConfig>(() => {
+    try {
+      const savedPin = localStorage.getItem('oami-diaper-stock-shortcut');
+      return savedPin === 'true' ? { pinnedAsShortcut: true } : {};
+    } catch {
+      return {};
+    }
+  });
   const [loading, setLoading] = useState(true);
+
+  // Panel selection, shortcut highlight & editing states
+  const stockPanelRef = useRef<HTMLDivElement | null>(null);
+  const contentSectionsRef = useRef<HTMLDivElement | null>(null);
+  const [isPanelSelected, setIsPanelSelected] = useState(false);
+  const [selectedPillar, setSelectedPillar] = useState<'ENTRADA' | 'SAIDA' | 'SALDO' | 'STATUS' | null>(null);
+  const [isPanelHighlighted, setIsPanelHighlighted] = useState(false);
+  const [isEditPanelModalOpen, setIsEditPanelModalOpen] = useState(false);
+  const [editPanelFocusTab, setEditPanelFocusTab] = useState<'GERAL' | 'ENTRADA' | 'SAIDA' | 'SALDO' | 'STATUS'>('GERAL');
+  const [savingPanelConfig, setSavingPanelConfig] = useState(false);
+  const [editingStockEntryId, setEditingStockEntryId] = useState<string | null>(null);
+  const [editPanelForm, setEditPanelForm] = useState({
+    panelTitle: 'Controle Geral de Estoque de Fraldas Geriátricas',
+    panelSubtitle: 'Painel Integrado',
+    diapersPerPackage: String(DIAPERS_PER_PACKAGE),
+    diaperSizeLabel: DIAPER_SIZE,
+    factoryPackagedOverride: '',
+    manualEntriesOverride: '',
+    elderlyConsumptionOverride: '',
+    donationsGivenOverride: '',
+    dailyDemandOverride: '',
+    monthlyGoalOverride: '',
+    desiredBalance: '',
+    safetyDaysThreshold: '7',
+    safetyMinUnits: '140',
+    customStatusMessage: ''
+  });
 
   // Filters & UI states
   const [searchQuery, setSearchQuery] = useState('');
@@ -147,7 +197,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     notes: string;
   } | null>(null);
 
-  // Modal state for manual stock entry
+  // Modal state for manual stock entry (supports create & edit)
   const [isStockModalOpen, setIsStockModalOpen] = useState(false);
   const [stockForm, setStockForm] = useState({
     date: getTodayString(),
@@ -165,6 +215,12 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
   const [reportYear, setReportYear] = useState(new Date().getFullYear());
   const [reportSemester, setReportSemester] = useState<'1' | '2'>(new Date().getMonth() < 6 ? '1' : '2');
   const [reportUserFilter, setReportUserFilter] = useState<'USERS_ONLY' | 'ALL_ACTIVE' | 'ALL'>('USERS_ONLY');
+
+  const diapersPerPackage = panelConfig.diapersPerPackage && panelConfig.diapersPerPackage > 0 ? panelConfig.diapersPerPackage : DIAPERS_PER_PACKAGE;
+  const diaperSizeLabel = panelConfig.diaperSizeLabel?.trim() || DIAPER_SIZE;
+  const panelTitle = panelConfig.panelTitle?.trim() || 'Controle Geral de Estoque de Fraldas Geriátricas';
+  const panelSubtitle = panelConfig.panelSubtitle?.trim() || 'Painel Integrado';
+  const isPinnedAsShortcut = Boolean(panelConfig.pinnedAsShortcut);
 
   // Real-time Firestore sync
   useEffect(() => {
@@ -240,6 +296,26 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
         setLoading(false);
       });
       unsubs.push(unsubDonations);
+
+      // 5. Sync Stock Panel Config & Shortcut Pin
+      const panelConfigRef = doc(db, 'diaper_stock_panel_config', 'default');
+      const unsubConfig = onSnapshot(panelConfigRef, (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as DiaperStockPanelConfig;
+          setPanelConfig(data);
+          if (typeof data.pinnedAsShortcut === 'boolean') {
+            try {
+              localStorage.setItem('oami-diaper-stock-shortcut', data.pinnedAsShortcut ? 'true' : 'false');
+              window.dispatchEvent(new Event('oami-shortcuts-updated'));
+            } catch {
+              // ignore storage errors
+            }
+          }
+        }
+      }, (error) => {
+        console.error("Erro ao carregar configurações do painel de estoque:", error);
+      });
+      unsubs.push(unsubConfig);
     });
 
     return () => {
@@ -247,6 +323,24 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
       unsubscribeAuth();
     };
   }, []);
+
+  // Scroll & highlight panel when opened via global shortcut
+  useEffect(() => {
+    if (focusStockPanelTrigger && focusStockPanelTrigger > 0) {
+      setIsPanelSelected(true);
+      setIsPanelHighlighted(true);
+      const scrollTimer = setTimeout(() => {
+        stockPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 180);
+      const highlightTimer = setTimeout(() => {
+        setIsPanelHighlighted(false);
+      }, 2400);
+      return () => {
+        clearTimeout(scrollTimer);
+        clearTimeout(highlightTimer);
+      };
+    }
+  }, [focusStockPanelTrigger]);
 
   // Filter institutionalized active elderly residents
   const activeElderlyList = useMemo(() => {
@@ -285,9 +379,9 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
       const semestral = daily * 180;
       const annual = daily * 365;
 
-      const monthlyPacks = Math.ceil(monthly / DIAPERS_PER_PACKAGE);
-      const semestralPacks = Math.ceil(semestral / DIAPERS_PER_PACKAGE);
-      const annualPacks = Math.ceil(annual / DIAPERS_PER_PACKAGE);
+      const monthlyPacks = Math.ceil(monthly / diapersPerPackage);
+      const semestralPacks = Math.ceil(semestral / diapersPerPackage);
+      const annualPacks = Math.ceil(annual / diapersPerPackage);
 
       const totalLoggedDiapers = logsForElderly.reduce((acc, l) => acc + (l.quantity || 0), 0);
 
@@ -309,7 +403,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
         savedRecord: saved
       };
     });
-  }, [elderly, usageMap, dailyLogs]);
+  }, [elderly, usageMap, dailyLogs, diapersPerPackage]);
 
   // Filtered list for UI display
   const filteredElderly = useMemo(() => {
@@ -323,41 +417,64 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     });
   }, [elderlyConsumptionData, searchQuery, filterUsage]);
 
-  // Comprehensive Inventory & Stock Calculations (Integrado: Produção + Entradas - Consumo - Doações)
+  // Comprehensive Inventory & Stock Calculations (Integrado: Produção + Entradas - Consumo - Doações + Ajustes/Edições)
   const stockSummary = useMemo(() => {
     // 1. Total Entradas: Final Packings (Fábrica) + Manual Stock Entries
-    const totalPackagedFromFactory = finalPackings.reduce((acc, item) => acc + (item.quantityPackaged || 0), 0);
-    const totalManualStockEntries = stockEntries.reduce((acc, entry) => acc + (entry.quantity || 0), 0);
+    const autoPackagedFromFactory = finalPackings.reduce((acc, item) => acc + (item.quantityPackaged || 0), 0);
+    const autoManualStockEntries = stockEntries.reduce((acc, entry) => acc + (entry.quantity || 0), 0);
+    const totalPackagedFromFactory = panelConfig.factoryPackagedOverride != null ? panelConfig.factoryPackagedOverride : autoPackagedFromFactory;
+    const totalManualStockEntries = panelConfig.manualEntriesOverride != null ? panelConfig.manualEntriesOverride : autoManualStockEntries;
     const totalEntradas = totalPackagedFromFactory + totalManualStockEntries;
-    const totalEntradasPacotes = Math.floor(totalEntradas / DIAPERS_PER_PACKAGE);
+    const totalEntradasPacotes = Math.floor(totalEntradas / diapersPerPackage);
 
     // 2. Total Saídas
-    // Saídas 1: Logs de consumo dos idosos
-    const totalSaidasLogs = dailyLogs.reduce((acc, log) => acc + (log.quantity || 0), 0);
-    // Saídas 2: Doações realizadas
-    const totalDonationsGiven = donationsList.reduce((acc, d) => acc + (d.quantity || 0), 0);
-    
-    const totalSaidasConsumo = totalSaidasLogs;
-    const totalSaidasGeral = totalSaidasLogs + totalDonationsGiven;
-    const totalSaidasPacotes = Math.ceil(totalSaidasGeral / DIAPERS_PER_PACKAGE);
+    const autoSaidasLogs = dailyLogs.reduce((acc, log) => acc + (log.quantity || 0), 0);
+    const autoDonationsGiven = donationsList.reduce((acc, d) => acc + (d.quantity || 0), 0);
+    const totalSaidasConsumo = panelConfig.elderlyConsumptionOverride != null ? panelConfig.elderlyConsumptionOverride : autoSaidasLogs;
+    const totalDonationsGiven = panelConfig.donationsGivenOverride != null ? panelConfig.donationsGivenOverride : autoDonationsGiven;
+    const totalSaidasGeral = totalSaidasConsumo + totalDonationsGiven;
+    const totalSaidasPacotes = Math.ceil(totalSaidasGeral / diapersPerPackage);
 
-    // 3. Saldo Atual
-    const saldoAtualUnidades = Math.max(0, totalEntradas - totalSaidasGeral);
-    const saldoAtualPacotes = Math.floor(saldoAtualUnidades / DIAPERS_PER_PACKAGE);
+    // 3. Saldo Atual (com suporte a ajuste direto do painel)
+    const stockBalanceAdjustment = panelConfig.stockBalanceAdjustment || 0;
+    const saldoCalculadoSemAjuste = totalEntradas - totalSaidasGeral;
+    const saldoAtualUnidades = Math.max(0, saldoCalculadoSemAjuste + stockBalanceAdjustment);
+    const saldoAtualPacotes = Math.floor(saldoAtualUnidades / diapersPerPackage);
 
-    // Demanda Diária Atual da Instituição (Calculada a partir dos lançamentos/cadastros dos Idosos Ativos)
-    const dailyDiapersDemand = elderlyConsumptionData.reduce((acc, curr) => 
+    // Demanda Diária Atual da Instituição
+    const autoDailyDiapersDemand = elderlyConsumptionData.reduce((acc, curr) => 
       curr.elderly.status !== 'INATIVO' ? acc + curr.diapersPerDay : acc, 0);
+    const dailyDiapersDemand = panelConfig.dailyDemandOverride != null ? panelConfig.dailyDemandOverride : autoDailyDiapersDemand;
+
+    // Meta Mensal (30d)
+    const monthlyGoalUnits = panelConfig.monthlyGoalOverride != null ? panelConfig.monthlyGoalOverride : (dailyDiapersDemand * 30);
 
     // Autonomia em dias
     const daysOfAutonomyNum = dailyDiapersDemand > 0 ? (saldoAtualUnidades / dailyDiapersDemand) : 999;
     const daysOfAutonomy = dailyDiapersDemand > 0 ? daysOfAutonomyNum.toFixed(1) : '∞';
 
-    // 4. Alerta de Estoque Baixo (Threshold = 7 dias de consumo ou menos de 140 fraldas)
-    const safetyThresholdUnidades = Math.max(140, dailyDiapersDemand * 7);
-    const isLowStock = saldoAtualUnidades < safetyThresholdUnidades || daysOfAutonomyNum <= 7;
+    // 4. Alerta de Estoque Baixo (configurável pelo editor do painel)
+    const safetyDays = panelConfig.safetyDaysThreshold && panelConfig.safetyDaysThreshold > 0 ? panelConfig.safetyDaysThreshold : 7;
+    const safetyMinUnits = panelConfig.safetyMinUnits != null && panelConfig.safetyMinUnits >= 0 ? panelConfig.safetyMinUnits : 140;
+    const safetyThresholdUnidades = Math.max(safetyMinUnits, dailyDiapersDemand * safetyDays);
+    const isLowStock = saldoAtualUnidades < safetyThresholdUnidades || daysOfAutonomyNum <= safetyDays;
+
+    const hasManualOverrides = Boolean(
+      panelConfig.factoryPackagedOverride != null ||
+      panelConfig.manualEntriesOverride != null ||
+      panelConfig.elderlyConsumptionOverride != null ||
+      panelConfig.donationsGivenOverride != null ||
+      panelConfig.dailyDemandOverride != null ||
+      panelConfig.monthlyGoalOverride != null ||
+      (panelConfig.stockBalanceAdjustment && panelConfig.stockBalanceAdjustment !== 0)
+    );
 
     return {
+      autoPackagedFromFactory,
+      autoManualStockEntries,
+      autoSaidasLogs,
+      autoDonationsGiven,
+      autoDailyDiapersDemand,
       totalPackagedFromFactory,
       totalManualStockEntries,
       totalEntradas,
@@ -366,15 +483,21 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
       totalDonationsGiven,
       totalSaidasGeral,
       totalSaidasPacotes,
+      stockBalanceAdjustment,
+      saldoCalculadoSemAjuste,
       saldoAtualUnidades,
       saldoAtualPacotes,
       dailyDiapersDemand,
+      monthlyGoalUnits,
       daysOfAutonomyNum,
       daysOfAutonomy,
+      safetyDays,
+      safetyMinUnits,
       safetyThresholdUnidades,
-      isLowStock
+      isLowStock,
+      hasManualOverrides
     };
-  }, [finalPackings, stockEntries, dailyLogs, donationsList, elderlyConsumptionData]);
+  }, [finalPackings, stockEntries, dailyLogs, donationsList, elderlyConsumptionData, panelConfig, diapersPerPackage]);
 
   // Aggregate stats across institution
   const totals = useMemo(() => {
@@ -384,16 +507,16 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
 
     const dailyDiapers = stockSummary.dailyDiapersDemand;
     const weeklyDiapers = dailyDiapers * 7;
-    const monthlyDiapers = dailyDiapers * 30;
+    const monthlyDiapers = stockSummary.monthlyGoalUnits;
     const semestralDiapers = dailyDiapers * 180;
     const annualDiapers = dailyDiapers * 365;
 
-    const dailyPacksExact = dailyDiapers / DIAPERS_PER_PACKAGE;
+    const dailyPacksExact = dailyDiapers / diapersPerPackage;
     const dailyPacksCeil = Math.ceil(dailyPacksExact);
-    const weeklyPacksCeil = Math.ceil(weeklyDiapers / DIAPERS_PER_PACKAGE);
-    const monthlyPacksCeil = Math.ceil(monthlyDiapers / DIAPERS_PER_PACKAGE);
-    const semestralPacksCeil = Math.ceil(semestralDiapers / DIAPERS_PER_PACKAGE);
-    const annualPacksCeil = Math.ceil(annualDiapers / DIAPERS_PER_PACKAGE);
+    const weeklyPacksCeil = Math.ceil(weeklyDiapers / diapersPerPackage);
+    const monthlyPacksCeil = Math.ceil(monthlyDiapers / diapersPerPackage);
+    const semestralPacksCeil = Math.ceil(semestralDiapers / diapersPerPackage);
+    const annualPacksCeil = Math.ceil(annualDiapers / diapersPerPackage);
 
     return {
       totalActive,
@@ -411,7 +534,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
       annualDiapers,
       annualPacksCeil
     };
-  }, [activeElderlyList, elderlyConsumptionData, stockSummary]);
+  }, [activeElderlyList, elderlyConsumptionData, stockSummary, diapersPerPackage]);
 
   // Function to register daily consumption for a specific date
   const handleRegisterDailyConsumption = async (
@@ -447,7 +570,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
         elderlyName,
         usesDiapers,
         diapersPerDay: qty,
-        size: DIAPER_SIZE,
+        size: diaperSizeLabel,
         notes: notes || '',
         lastLoggedDate: consumptionDate,
         updatedAt: new Date().toISOString(),
@@ -469,7 +592,33 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     setSelectedQuantities(prev => ({ ...prev, [elderlyId]: newCount }));
   };
 
-  // Submit manual stock entry (Entrada de Estoque)
+  // Open modal to create a new stock entry
+  const openNewStockEntryModal = () => {
+    setEditingStockEntryId(null);
+    setStockForm({
+      date: getTodayString(),
+      quantity: 10,
+      unitType: 'PACOTES',
+      origin: 'DOACAO',
+      notes: ''
+    });
+    setIsStockModalOpen(true);
+  };
+
+  // Open modal to edit an existing stock entry
+  const openEditStockEntryModal = (entry: DiaperStockEntry) => {
+    setEditingStockEntryId(entry.id);
+    setStockForm({
+      date: entry.date || getTodayString(),
+      quantity: entry.quantity || 0,
+      unitType: 'UNIDADES',
+      origin: entry.origin || 'DOACAO',
+      notes: entry.notes || ''
+    });
+    setIsStockModalOpen(true);
+  };
+
+  // Submit manual stock entry (Create or Edit Entrada de Estoque)
   const handleSaveStockEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (stockForm.quantity <= 0) {
@@ -478,34 +627,232 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     }
 
     try {
-      const units = stockForm.unitType === 'PACOTES' 
-        ? stockForm.quantity * DIAPERS_PER_PACKAGE 
+      const units = stockForm.unitType === 'PACOTES'
+        ? stockForm.quantity * diapersPerPackage
         : stockForm.quantity;
 
-      const newRef = doc(collection(db, 'diaper_stock_entries'));
-      await setDoc(newRef, {
-        date: stockForm.date || getTodayString(),
-        quantity: units,
-        origin: stockForm.origin,
-        notes: stockForm.notes || '',
-        createdAt: new Date().toISOString(),
-        createdBy: user.name || user.email
-      });
+      if (editingStockEntryId) {
+        const entryRef = doc(db, 'diaper_stock_entries', editingStockEntryId);
+        await setDoc(entryRef, {
+          date: stockForm.date || getTodayString(),
+          quantity: units,
+          origin: stockForm.origin,
+          notes: stockForm.notes || '',
+          updatedAt: new Date().toISOString(),
+          updatedBy: user.name || user.email
+        }, { merge: true });
+        showToast(`Entrada de estoque atualizada para ${units} fraldas!`, 'success');
+      } else {
+        const newRef = doc(collection(db, 'diaper_stock_entries'));
+        await setDoc(newRef, {
+          date: stockForm.date || getTodayString(),
+          quantity: units,
+          origin: stockForm.origin,
+          notes: stockForm.notes || '',
+          createdAt: new Date().toISOString(),
+          createdBy: user.name || user.email
+        });
+        showToast(`Entrada de ${units} fraldas registrada no estoque com sucesso!`, 'success');
+      }
 
       setIsStockModalOpen(false);
+      setEditingStockEntryId(null);
       setStockForm({
         date: getTodayString(),
-        quantity: 140,
+        quantity: 10,
         unitType: 'PACOTES',
         origin: 'DOACAO',
         notes: ''
       });
-      showToast(`Entrada de ${units} fraldas registrada no estoque com sucesso!`, 'success');
     } catch (err) {
       console.error("Erro ao registrar entrada no estoque:", err);
       handleFirestoreError(err, OperationType.WRITE, 'diaper_stock_entries');
-      showToast("Erro ao registrar entrada de estoque", "error");
+      showToast("Erro ao salvar entrada de estoque", "error");
     }
+  };
+
+  // Delete a manual stock entry
+  const handleDeleteStockEntry = async (entryId: string) => {
+    try {
+      await deleteDoc(doc(db, 'diaper_stock_entries', entryId));
+      showToast("Entrada de estoque removida com sucesso!", "success");
+    } catch (err) {
+      console.error("Erro ao excluir entrada de estoque:", err);
+      handleFirestoreError(err, OperationType.DELETE, 'diaper_stock_entries');
+      showToast("Erro ao excluir entrada de estoque", "error");
+    }
+  };
+
+  // Open Edit Panel Integrado modal
+  const openEditPanelModal = (focusTab: 'GERAL' | 'ENTRADA' | 'SAIDA' | 'SALDO' | 'STATUS' = 'GERAL') => {
+    setEditPanelFocusTab(focusTab);
+    setEditPanelForm({
+      panelTitle,
+      panelSubtitle,
+      diapersPerPackage: String(diapersPerPackage),
+      diaperSizeLabel,
+      factoryPackagedOverride: panelConfig.factoryPackagedOverride != null ? String(panelConfig.factoryPackagedOverride) : '',
+      manualEntriesOverride: panelConfig.manualEntriesOverride != null ? String(panelConfig.manualEntriesOverride) : '',
+      elderlyConsumptionOverride: panelConfig.elderlyConsumptionOverride != null ? String(panelConfig.elderlyConsumptionOverride) : '',
+      donationsGivenOverride: panelConfig.donationsGivenOverride != null ? String(panelConfig.donationsGivenOverride) : '',
+      dailyDemandOverride: panelConfig.dailyDemandOverride != null ? String(panelConfig.dailyDemandOverride) : '',
+      monthlyGoalOverride: panelConfig.monthlyGoalOverride != null ? String(panelConfig.monthlyGoalOverride) : '',
+      desiredBalance: panelConfig.stockBalanceAdjustment && panelConfig.stockBalanceAdjustment !== 0
+        ? String(stockSummary.saldoAtualUnidades)
+        : '',
+      safetyDaysThreshold: String(stockSummary.safetyDays),
+      safetyMinUnits: String(stockSummary.safetyMinUnits),
+      customStatusMessage: panelConfig.customStatusMessage || ''
+    });
+    setIsEditPanelModalOpen(true);
+  };
+
+  // Trigger editor modal when opened via global shortcut "Editar Painel"
+  useEffect(() => {
+    if (openEditorTrigger && openEditorTrigger > 0 && !isCaregiverUser) {
+      setIsPanelSelected(true);
+      openEditPanelModal('GERAL');
+    }
+  }, [openEditorTrigger]);
+
+  // Toggle global shortcut pin (persisted in Firestore + localStorage)
+  const handleTogglePinShortcut = async () => {
+    const nextPinned = !isPinnedAsShortcut;
+    setPanelConfig(prev => ({ ...prev, pinnedAsShortcut: nextPinned }));
+    try {
+      localStorage.setItem('oami-diaper-stock-shortcut', nextPinned ? 'true' : 'false');
+      window.dispatchEvent(new Event('oami-shortcuts-updated'));
+    } catch {
+      // ignore storage errors
+    }
+
+    try {
+      await setDoc(doc(db, 'diaper_stock_panel_config', 'default'), {
+        pinnedAsShortcut: nextPinned,
+        updatedAt: new Date().toISOString(),
+        updatedBy: user.name || user.email
+      }, { merge: true });
+      showToast(
+        nextPinned
+          ? "Painel fixado como atalho no Menu Lateral e no Painel Executivo!"
+          : "Painel removido dos atalhos fixados.",
+        'success'
+      );
+    } catch (err) {
+      console.error("Erro ao salvar atalho do painel:", err);
+      handleFirestoreError(err, OperationType.WRITE, 'diaper_stock_panel_config');
+      showToast("Atalho atualizado localmente, mas houve erro ao sincronizar.", "error");
+    }
+  };
+
+  // Save edited panel configuration & manual overrides
+  const handleSavePanelConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPanelConfig(true);
+    try {
+      const parseOptionalNonNeg = (val: string): number | null => {
+        const trimmed = val.trim();
+        if (trimmed === '') return null;
+        const parsed = Number(trimmed);
+        return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : null;
+      };
+
+      const pkgSize = Math.max(1, parseInt(editPanelForm.diapersPerPackage, 10) || DIAPERS_PER_PACKAGE);
+      const factoryOverride = parseOptionalNonNeg(editPanelForm.factoryPackagedOverride);
+      const manualOverride = parseOptionalNonNeg(editPanelForm.manualEntriesOverride);
+      const consumptionOverride = parseOptionalNonNeg(editPanelForm.elderlyConsumptionOverride);
+      const donationsOverride = parseOptionalNonNeg(editPanelForm.donationsGivenOverride);
+      const dailyOverride = parseOptionalNonNeg(editPanelForm.dailyDemandOverride);
+      const monthlyOverride = parseOptionalNonNeg(editPanelForm.monthlyGoalOverride);
+      const safetyDaysVal = Math.max(1, parseInt(editPanelForm.safetyDaysThreshold, 10) || 7);
+      const safetyMinVal = Math.max(0, parseInt(editPanelForm.safetyMinUnits, 10) || 0);
+
+      const effectiveFactory = factoryOverride != null ? factoryOverride : stockSummary.autoPackagedFromFactory;
+      const effectiveManual = manualOverride != null ? manualOverride : stockSummary.autoManualStockEntries;
+      const effectiveConsumption = consumptionOverride != null ? consumptionOverride : stockSummary.autoSaidasLogs;
+      const effectiveDonations = donationsOverride != null ? donationsOverride : stockSummary.autoDonationsGiven;
+      const effectiveBaseBalance = (effectiveFactory + effectiveManual) - (effectiveConsumption + effectiveDonations);
+
+      const desiredBalanceParsed = parseOptionalNonNeg(editPanelForm.desiredBalance);
+      const balanceAdjustment = desiredBalanceParsed != null
+        ? desiredBalanceParsed - effectiveBaseBalance
+        : 0;
+
+      const payload: DiaperStockPanelConfig = {
+        pinnedAsShortcut: isPinnedAsShortcut,
+        panelTitle: editPanelForm.panelTitle.trim() || 'Controle Geral de Estoque de Fraldas Geriátricas',
+        panelSubtitle: editPanelForm.panelSubtitle.trim() || 'Painel Integrado',
+        diapersPerPackage: pkgSize,
+        diaperSizeLabel: editPanelForm.diaperSizeLabel.trim() || DIAPER_SIZE,
+        factoryPackagedOverride: factoryOverride,
+        manualEntriesOverride: manualOverride,
+        elderlyConsumptionOverride: consumptionOverride,
+        donationsGivenOverride: donationsOverride,
+        dailyDemandOverride: dailyOverride,
+        monthlyGoalOverride: monthlyOverride,
+        stockBalanceAdjustment: balanceAdjustment,
+        safetyDaysThreshold: safetyDaysVal,
+        safetyMinUnits: safetyMinVal,
+        customStatusMessage: editPanelForm.customStatusMessage.trim(),
+        updatedAt: new Date().toISOString(),
+        updatedBy: user.name || user.email
+      };
+
+      await setDoc(doc(db, 'diaper_stock_panel_config', 'default'), payload, { merge: true });
+      setPanelConfig(payload);
+      setIsEditPanelModalOpen(false);
+      showToast("Painel Integrado de Estoque atualizado com sucesso!", "success");
+    } catch (err) {
+      console.error("Erro ao salvar configurações do painel:", err);
+      handleFirestoreError(err, OperationType.WRITE, 'diaper_stock_panel_config');
+      showToast("Erro ao salvar edições do painel", "error");
+    } finally {
+      setSavingPanelConfig(false);
+    }
+  };
+
+  // Restore automatic calculations (clear all numeric overrides)
+  const handleResetPanelOverrides = async () => {
+    setSavingPanelConfig(true);
+    try {
+      const payload: DiaperStockPanelConfig = {
+        pinnedAsShortcut: isPinnedAsShortcut,
+        panelTitle: 'Controle Geral de Estoque de Fraldas Geriátricas',
+        panelSubtitle: 'Painel Integrado',
+        diapersPerPackage: DIAPERS_PER_PACKAGE,
+        diaperSizeLabel: DIAPER_SIZE,
+        factoryPackagedOverride: null,
+        manualEntriesOverride: null,
+        elderlyConsumptionOverride: null,
+        donationsGivenOverride: null,
+        dailyDemandOverride: null,
+        monthlyGoalOverride: null,
+        stockBalanceAdjustment: 0,
+        safetyDaysThreshold: 7,
+        safetyMinUnits: 140,
+        customStatusMessage: '',
+        updatedAt: new Date().toISOString(),
+        updatedBy: user.name || user.email
+      };
+      await setDoc(doc(db, 'diaper_stock_panel_config', 'default'), payload, { merge: true });
+      setPanelConfig(payload);
+      setIsEditPanelModalOpen(false);
+      showToast("Cálculo automático do painel restaurado com sucesso!", "success");
+    } catch (err) {
+      console.error("Erro ao restaurar painel:", err);
+      handleFirestoreError(err, OperationType.WRITE, 'diaper_stock_panel_config');
+      showToast("Erro ao restaurar configurações automáticas", "error");
+    } finally {
+      setSavingPanelConfig(false);
+    }
+  };
+
+  // Shortcut helper: jump to internal section smoothly
+  const scrollToContentSection = (section: 'GRID' | 'HISTORY' | 'STOCK') => {
+    setActiveSection(section);
+    setTimeout(() => {
+      contentSectionsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   // Delete a consumption log entry from history
@@ -568,11 +915,11 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     if (reportPeriod === 'DIARIO') {
       columns = ['Idoso', 'Status', 'Usa Fralda', 'Diário (un)', 'Pacotes/Dia', 'Lançado no Dia', 'Último Registro', 'Observações'];
     } else if (reportPeriod === 'MENSAL') {
-      columns = ['Idoso', 'Status', 'Usa Fralda', 'Diário (un)', 'Demanda Mensal (un)', 'Pacotes/Mês (14un)', 'Histórico no Mês', 'Último Registro', 'Observações'];
+      columns = ['Idoso', 'Status', 'Usa Fralda', 'Diário (un)', 'Demanda Mensal (un)', `Pacotes/Mês (${diapersPerPackage}un)`, 'Histórico no Mês', 'Último Registro', 'Observações'];
     } else if (reportPeriod === 'SEMESTRAL') {
       columns = ['Idoso', 'Status', 'Usa Fralda', 'Diário (un)', 'Mensal (un)', 'Demanda Semestral (un)', 'Pacotes/Semestre', 'Último Registro', 'Observações'];
     } else {
-      columns = ['Idoso', 'Status', 'Usa Fralda', 'Diário (un)', 'Mensal (un)', 'Demanda Anual (un)', 'Pacotes/Ano (14un)', 'Último Registro', 'Observações'];
+      columns = ['Idoso', 'Status', 'Usa Fralda', 'Diário (un)', 'Mensal (un)', 'Demanda Anual (un)', `Pacotes/Ano (${diapersPerPackage}un)`, 'Último Registro', 'Observações'];
     }
 
     // Calculate sum metrics for filtered list
@@ -585,7 +932,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     const dataRows = listToExport.map(item => {
       const dailyUn = item.usesDiapers ? item.diapersPerDay : 0;
       const periodUn = dailyUn * daysMultiplier;
-      const periodPacks = Math.ceil(periodUn / DIAPERS_PER_PACKAGE);
+      const periodPacks = Math.ceil(periodUn / diapersPerPackage);
 
       totalDailyUnits += dailyUn;
       totalPeriodUnits += periodUn;
@@ -624,7 +971,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
           item.elderly.status || 'ATIVO',
           item.usesDiapers ? 'SIM' : 'NÃO',
           `${dailyUn} un`,
-          `${(dailyUn / DIAPERS_PER_PACKAGE).toFixed(2)} pac`,
+          `${(dailyUn / diapersPerPackage).toFixed(2)} pac`,
           loggedUnits > 0 ? `${loggedUnits} un` : '0 un',
           lastDate,
           obs
@@ -686,8 +1033,8 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
     // 5. Official Header & Timbrado Summary
     const summaryLines = [
       `RELATÓRIO INSTITUCIONAL DE CONSUMO E ESTOQUE DE FRALDAS GERIÁTRICAS`,
-      `• Período do Relatório: ${periodLabel} | Embalagem Padrão: 14 fraldas/pacote`,
-      `• Saldo Atual em Estoque: ${stockSummary.saldoAtualUnidades} fraldas (${stockSummary.saldoAtualPacotes} pacotes de 14 un) — ${stockSummary.isLowStock ? 'ALERTA DE ESTOQUE CRÍTICO' : 'ESTOQUE EM NÍVEL ADEQUADO'}`,
+      `• Período do Relatório: ${periodLabel} | Embalagem Padrão: ${diapersPerPackage} fraldas/pacote`,
+      `• Saldo Atual em Estoque: ${stockSummary.saldoAtualUnidades} fraldas (${stockSummary.saldoAtualPacotes} pacotes de ${diapersPerPackage} un) — ${stockSummary.isLowStock ? 'ALERTA DE ESTOQUE CRÍTICO' : 'ESTOQUE EM NÍVEL ADEQUADO'}`,
       `• Autonomia Estimada do Estoque: ~${stockSummary.daysOfAutonomy} Dias de uso contínuo`,
       `• Movimentação no Período: Entradas: ${stockSummary.totalEntradas} un | Saídas: ${stockSummary.totalSaidasGeral} un`,
       `• Cobertura de Acompanhamento: ${totals.usersCount} idosos atendidos de ${totals.totalActive} idosos ativos`,
@@ -789,11 +1136,11 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/10 rounded-xl text-xs font-semibold text-white backdrop-blur-sm border border-white/10">
                 <ShieldCheck size={14} className="text-green-400" />
-                Especificação: <strong className="text-green-200 ml-1">{DIAPER_SIZE}</strong>
+                Especificação: <strong className="text-green-200 ml-1">{diaperSizeLabel}</strong>
               </span>
               <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/10 rounded-xl text-xs font-semibold text-white backdrop-blur-sm border border-white/10">
                 <Package size={14} className="text-emerald-400" />
-                Embalagem: <strong className="text-emerald-200 ml-1">{DIAPERS_PER_PACKAGE} un/pacote</strong>
+                Embalagem: <strong className="text-emerald-200 ml-1">{diapersPerPackage} un/pacote</strong>
               </span>
               <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/10 rounded-xl text-xs font-semibold text-white backdrop-blur-sm border border-white/10">
                 <Users size={14} className="text-teal-300" />
@@ -805,7 +1152,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
           <div className="flex flex-wrap lg:flex-col gap-2.5 shrink-0">
             {!isCaregiverUser && (
               <button
-                onClick={() => setIsStockModalOpen(true)}
+                onClick={openNewStockEntryModal}
                 className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-500 hover:bg-emerald-400 text-gray-900 rounded-2xl font-black text-xs transition-all shadow-lg active:scale-95 border border-emerald-300"
               >
                 <PackagePlus size={18} />
@@ -853,7 +1200,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
             {!isCaregiverUser && (
               <div className="flex items-center gap-3 shrink-0">
                 <button
-                  onClick={() => setIsStockModalOpen(true)}
+                  onClick={openNewStockEntryModal}
                   className="px-4 py-2.5 bg-white text-red-700 hover:bg-red-50 rounded-xl text-xs font-black shadow-md transition-all active:scale-95 flex items-center gap-2"
                 >
                   <PlusCircle size={16} /> Reabastecer Estoque
@@ -864,117 +1211,311 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
         </motion.div>
       )}
 
-      {/* SEÇÃO PRINCIPAL DE INTEGRAÇÃO COM ESTOQUE (ENTRADA, SAÍDA, SALDO ATUAL, ALERTA) */}
-      <div className="bg-white dark:bg-gray-900 rounded-3xl border border-gray-100 dark:border-gray-800 p-6 shadow-sm space-y-6">
-        <div className="flex flex-col md:flex-row justify-between md:items-center gap-4 border-b border-gray-100 dark:border-gray-800 pb-4">
-          <div>
-            <span className="text-[10px] font-black text-emerald-600 uppercase tracking-widest block">Painel Integrado</span>
-            <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
-              <Box className="text-emerald-600" size={20} />
-              Controle Geral de Estoque de Fraldas Geriátricas
-            </h3>
+      {/* SEÇÃO PRINCIPAL DE INTEGRAÇÃO COM ESTOQUE (SELECIONÁVEL, FIXÁVEL COMO ATALHO E EDITÁVEL) */}
+      <div
+        ref={stockPanelRef}
+        className={cn(
+          "bg-white dark:bg-gray-900 rounded-3xl border p-6 shadow-sm space-y-6 transition-all duration-300 scroll-mt-24",
+          isPanelHighlighted
+            ? "border-emerald-500 ring-4 ring-emerald-500/25 shadow-xl"
+            : isPanelSelected
+              ? "border-emerald-400 dark:border-emerald-600 ring-2 ring-emerald-500/20 shadow-md"
+              : "border-gray-100 dark:border-gray-800"
+        )}
+      >
+        <div className="flex flex-col xl:flex-row justify-between xl:items-center gap-4 border-b border-gray-100 dark:border-gray-800 pb-4">
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setIsPanelSelected(prev => {
+                  const next = !prev;
+                  if (!next) setSelectedPillar(null);
+                  return next;
+                });
+              }}
+              className={cn(
+                "mt-1 p-2 rounded-xl border transition-all shrink-0",
+                isPanelSelected
+                  ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                  : "bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-emerald-600 border-gray-200 dark:border-gray-700"
+              )}
+              title={isPanelSelected ? "Desmarcar painel" : "Selecionar painel para atalhos e edição"}
+            >
+              {isPanelSelected ? <CheckSquare size={18} /> : <Square size={18} />}
+            </button>
+
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-black text-emerald-600 uppercase tracking-widest">
+                  {panelSubtitle}
+                </span>
+                {isPinnedAsShortcut && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase tracking-wider">
+                    <Pin size={10} /> Atalho Ativo
+                  </span>
+                )}
+                {stockSummary.hasManualOverrides && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-bold">
+                    <Sliders size={10} /> Valores Editados
+                  </span>
+                )}
+              </div>
+              <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                <Box className="text-emerald-600 shrink-0" size={20} />
+                {panelTitle}
+              </h3>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                Clique em qualquer cartão abaixo para usar como atalho rápido ou edite os valores e parâmetros do painel.
+              </p>
+            </div>
           </div>
 
-          {!isCaregiverUser && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Fixar como Atalho Global */}
             <button
-              onClick={() => setIsStockModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900 rounded-xl text-xs font-bold transition-all border border-emerald-200 dark:border-emerald-800"
+              type="button"
+              onClick={handleTogglePinShortcut}
+              className={cn(
+                "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border active:scale-95",
+                isPinnedAsShortcut
+                  ? "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-100"
+                  : "bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200"
+              )}
+              title={isPinnedAsShortcut ? "Remover dos Atalhos Fixados" : "Fixar este painel como atalho no Menu Lateral e no Painel Executivo"}
             >
-              <PackagePlus size={16} />
-              + Nova Entrada de Estoque
+              {isPinnedAsShortcut ? <PinOff size={15} /> : <Pin size={15} />}
+              {isPinnedAsShortcut ? "Atalho Fixado" : "Fixar como Atalho"}
             </button>
-          )}
+
+            {/* Editar Painel */}
+            {!isCaregiverUser && (
+              <button
+                type="button"
+                onClick={() => openEditPanelModal('GERAL')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 rounded-xl text-xs font-bold transition-all border border-blue-200 dark:border-blue-800 active:scale-95"
+              >
+                <Sliders size={15} />
+                Editar Painel
+              </button>
+            )}
+
+            {/* Nova Entrada */}
+            {!isCaregiverUser && (
+              <button
+                type="button"
+                onClick={openNewStockEntryModal}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900 rounded-xl text-xs font-bold transition-all border border-emerald-200 dark:border-emerald-800 active:scale-95"
+              >
+                <PackagePlus size={16} />
+                + Nova Entrada de Estoque
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Grid de 4 Pilares do Estoque */}
+        {/* Grid de 4 Pilares do Estoque (Clicáveis como Atalho + Botão Editar Rápido) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* Pilar 1: ENTRADA */}
-          <div className="bg-emerald-50/50 dark:bg-emerald-950/20 p-5 rounded-2xl border border-emerald-200/60 dark:border-emerald-800/40 relative overflow-hidden space-y-3">
-            <div className="flex justify-between items-start">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              setIsPanelSelected(true);
+              setSelectedPillar(prev => prev === 'ENTRADA' ? null : 'ENTRADA');
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsPanelSelected(true);
+                setSelectedPillar(prev => prev === 'ENTRADA' ? null : 'ENTRADA');
+              }
+            }}
+            className={cn(
+              "bg-emerald-50/50 dark:bg-emerald-950/20 p-5 rounded-2xl border relative overflow-hidden space-y-3 cursor-pointer transition-all group hover:shadow-md",
+              selectedPillar === 'ENTRADA'
+                ? "border-emerald-500 ring-2 ring-emerald-500/30 shadow-md"
+                : "border-emerald-200/60 dark:border-emerald-800/40 hover:border-emerald-400"
+            )}
+          >
+            <div className="flex justify-between items-start gap-2">
               <div>
                 <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider block">1. Entrada Total</span>
                 <h4 className="text-2xl font-black text-emerald-900 dark:text-emerald-100 mt-1">
                   {stockSummary.totalEntradas.toLocaleString('pt-BR')} <span className="text-xs font-medium text-emerald-600">un</span>
                 </h4>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <ArrowUpRight size={22} />
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isCaregiverUser && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      openEditPanelModal('ENTRADA');
+                    }}
+                    className="w-8 h-8 rounded-lg bg-white/80 dark:bg-gray-900/80 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white flex items-center justify-center border border-emerald-200 dark:border-emerald-800 transition-colors"
+                    title="Editar valores de Entrada"
+                  >
+                    <Edit3 size={14} />
+                  </button>
+                )}
+                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <ArrowUpRight size={22} />
+                </div>
               </div>
             </div>
 
             <div className="space-y-1 text-xs text-emerald-800 dark:text-emerald-300 pt-2 border-t border-emerald-200/50 dark:border-emerald-900/40">
               <div className="flex justify-between">
                 <span>Fábrica (Embalados):</span>
-                <strong>{stockSummary.totalPackagedFromFactory} un</strong>
+                <strong>{stockSummary.totalPackagedFromFactory.toLocaleString('pt-BR')} un</strong>
               </div>
               <div className="flex justify-between">
                 <span>Entradas / Doações:</span>
-                <strong>{stockSummary.totalManualStockEntries} un</strong>
+                <strong>{stockSummary.totalManualStockEntries.toLocaleString('pt-BR')} un</strong>
               </div>
               <div className="flex justify-between font-bold pt-1 text-emerald-900 dark:text-emerald-200">
-                <span>Pacotes de 14 un:</span>
-                <span>{stockSummary.totalEntradasPacotes} pacotes</span>
+                <span>Pacotes de {diapersPerPackage} un:</span>
+                <span>{stockSummary.totalEntradasPacotes.toLocaleString('pt-BR')} pacotes</span>
               </div>
+            </div>
+
+            <div className="pt-1 flex items-center justify-between text-[10px] font-bold text-emerald-700/80 dark:text-emerald-400">
+              <span>{selectedPillar === 'ENTRADA' ? 'Atalho selecionado' : 'Clique para atalhos'}</span>
+              <ExternalLink size={12} className="opacity-70 group-hover:translate-x-0.5 transition-transform" />
             </div>
           </div>
 
           {/* Pilar 2: SAÍDA (CONSUMO + DOAÇÕES) */}
-          <div className="bg-rose-50/50 dark:bg-rose-950/20 p-5 rounded-2xl border border-rose-200/60 dark:border-rose-800/40 relative overflow-hidden space-y-3">
-            <div className="flex justify-between items-start">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              setIsPanelSelected(true);
+              setSelectedPillar(prev => prev === 'SAIDA' ? null : 'SAIDA');
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsPanelSelected(true);
+                setSelectedPillar(prev => prev === 'SAIDA' ? null : 'SAIDA');
+              }
+            }}
+            className={cn(
+              "bg-rose-50/50 dark:bg-rose-950/20 p-5 rounded-2xl border relative overflow-hidden space-y-3 cursor-pointer transition-all group hover:shadow-md",
+              selectedPillar === 'SAIDA'
+                ? "border-rose-500 ring-2 ring-rose-500/30 shadow-md"
+                : "border-rose-200/60 dark:border-rose-800/40 hover:border-rose-400"
+            )}
+          >
+            <div className="flex justify-between items-start gap-2">
               <div>
                 <span className="text-[10px] font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider block">2. Total de Saídas</span>
                 <h4 className="text-2xl font-black text-rose-900 dark:text-rose-100 mt-1">
                   {stockSummary.totalSaidasGeral.toLocaleString('pt-BR')} <span className="text-xs font-medium text-rose-600">un</span>
                 </h4>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <ArrowDownRight size={22} />
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isCaregiverUser && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      openEditPanelModal('SAIDA');
+                    }}
+                    className="w-8 h-8 rounded-lg bg-white/80 dark:bg-gray-900/80 text-rose-700 dark:text-rose-300 hover:bg-rose-600 hover:text-white flex items-center justify-center border border-rose-200 dark:border-rose-800 transition-colors"
+                    title="Editar valores de Saída"
+                  >
+                    <Edit3 size={14} />
+                  </button>
+                )}
+                <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <ArrowDownRight size={22} />
+                </div>
               </div>
             </div>
 
             <div className="space-y-1 text-xs text-rose-800 dark:text-rose-300 pt-2 border-t border-rose-200/50 dark:border-rose-900/40">
               <div className="flex justify-between">
                 <span>Consumo dos Idosos:</span>
-                <strong>{stockSummary.totalSaidasConsumo} un</strong>
+                <strong>{stockSummary.totalSaidasConsumo.toLocaleString('pt-BR')} un</strong>
               </div>
               <div className="flex justify-between">
                 <span>Doações Entregues:</span>
-                <strong>{stockSummary.totalDonationsGiven} un</strong>
+                <strong>{stockSummary.totalDonationsGiven.toLocaleString('pt-BR')} un</strong>
               </div>
               <div className="flex justify-between">
                 <span>Demanda Diária Atual:</span>
-                <strong>{totals.dailyDiapers} un/dia</strong>
+                <strong>{totals.dailyDiapers.toLocaleString('pt-BR')} un/dia</strong>
               </div>
               <div className="flex justify-between font-bold pt-1 text-rose-900 dark:text-rose-200">
                 <span>Pacotes Baixados:</span>
-                <span>~ {stockSummary.totalSaidasPacotes} pacotes</span>
+                <span>~ {stockSummary.totalSaidasPacotes.toLocaleString('pt-BR')} pacotes</span>
               </div>
+            </div>
+
+            <div className="pt-1 flex items-center justify-between text-[10px] font-bold text-rose-700/80 dark:text-rose-400">
+              <span>{selectedPillar === 'SAIDA' ? 'Atalho selecionado' : 'Clique para atalhos'}</span>
+              <ExternalLink size={12} className="opacity-70 group-hover:translate-x-0.5 transition-transform" />
             </div>
           </div>
 
           {/* Pilar 3: SALDO ATUAL */}
-          <div className={cn(
-            "p-5 rounded-2xl border relative overflow-hidden space-y-3 transition-colors",
-            stockSummary.isLowStock 
-              ? "bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800"
-              : "bg-blue-50/50 dark:bg-blue-950/20 border-blue-200/60 dark:border-blue-800/40"
-          )}>
-            <div className="flex justify-between items-start">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              setIsPanelSelected(true);
+              setSelectedPillar(prev => prev === 'SALDO' ? null : 'SALDO');
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsPanelSelected(true);
+                setSelectedPillar(prev => prev === 'SALDO' ? null : 'SALDO');
+              }
+            }}
+            className={cn(
+              "p-5 rounded-2xl border relative overflow-hidden space-y-3 transition-all cursor-pointer group hover:shadow-md",
+              selectedPillar === 'SALDO'
+                ? "border-blue-500 ring-2 ring-blue-500/30 shadow-md"
+                : stockSummary.isLowStock
+                  ? "bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 hover:border-amber-500"
+                  : "bg-blue-50/50 dark:bg-blue-950/20 border-blue-200/60 dark:border-blue-800/40 hover:border-blue-400",
+              selectedPillar === 'SALDO' && (stockSummary.isLowStock ? "bg-amber-50/70 dark:bg-amber-950/30" : "bg-blue-50/50 dark:bg-blue-950/20")
+            )}
+          >
+            <div className="flex justify-between items-start gap-2">
               <div>
                 <span className="text-[10px] font-bold text-blue-700 dark:text-blue-400 uppercase tracking-wider block">3. Saldo Atual em Estoque</span>
                 <h4 className="text-2xl font-black text-blue-900 dark:text-blue-100 mt-1">
                   {stockSummary.saldoAtualUnidades.toLocaleString('pt-BR')} <span className="text-xs font-medium text-blue-600">un</span>
                 </h4>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <Package size={22} />
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isCaregiverUser && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      openEditPanelModal('SALDO');
+                    }}
+                    className="w-8 h-8 rounded-lg bg-white/80 dark:bg-gray-900/80 text-blue-700 dark:text-blue-300 hover:bg-blue-600 hover:text-white flex items-center justify-center border border-blue-200 dark:border-blue-800 transition-colors"
+                    title="Editar Saldo e Meta Mensal"
+                  >
+                    <Edit3 size={14} />
+                  </button>
+                )}
+                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <Package size={22} />
+                </div>
               </div>
             </div>
 
             <div className="space-y-1 text-xs text-blue-800 dark:text-blue-300 pt-2 border-t border-blue-200/50 dark:border-blue-900/40">
               <div className="flex justify-between">
                 <span>Pacotes Fechados:</span>
-                <strong>{stockSummary.saldoAtualPacotes} pacotes</strong>
+                <strong>{stockSummary.saldoAtualPacotes.toLocaleString('pt-BR')} pacotes</strong>
               </div>
               <div className="flex justify-between">
                 <span>Autonomia Estimada:</span>
@@ -984,30 +1525,68 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
               </div>
               <div className="flex justify-between font-bold pt-1 text-blue-900 dark:text-blue-200">
                 <span>Meta Mensal (30d):</span>
-                <span>{totals.monthlyDiapers} un</span>
+                <span>{totals.monthlyDiapers.toLocaleString('pt-BR')} un</span>
               </div>
+            </div>
+
+            <div className="pt-1 flex items-center justify-between text-[10px] font-bold text-blue-700/80 dark:text-blue-400">
+              <span>{selectedPillar === 'SALDO' ? 'Atalho selecionado' : 'Clique para atalhos'}</span>
+              <ExternalLink size={12} className="opacity-70 group-hover:translate-x-0.5 transition-transform" />
             </div>
           </div>
 
           {/* Pilar 4: ALERTA DE ESTOQUE BAIXO */}
-          <div className={cn(
-            "p-5 rounded-2xl border relative overflow-hidden space-y-3 flex flex-col justify-between",
-            stockSummary.isLowStock 
-              ? "bg-red-500 text-white border-red-600 shadow-md" 
-              : "bg-emerald-600 text-white border-emerald-700 shadow-md"
-          )}>
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              setIsPanelSelected(true);
+              setSelectedPillar(prev => prev === 'STATUS' ? null : 'STATUS');
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsPanelSelected(true);
+                setSelectedPillar(prev => prev === 'STATUS' ? null : 'STATUS');
+              }
+            }}
+            className={cn(
+              "p-5 rounded-2xl border relative overflow-hidden space-y-3 flex flex-col justify-between cursor-pointer transition-all hover:shadow-lg",
+              stockSummary.isLowStock
+                ? "bg-red-500 text-white border-red-600 shadow-md"
+                : "bg-emerald-600 text-white border-emerald-700 shadow-md",
+              selectedPillar === 'STATUS' && "ring-2 ring-offset-2 ring-emerald-500 dark:ring-offset-gray-900"
+            )}
+          >
             <div>
-              <div className="flex justify-between items-center mb-1">
+              <div className="flex justify-between items-center mb-1 gap-2">
                 <span className="text-[10px] font-bold uppercase tracking-wider opacity-90">4. Status do Estoque</span>
-                {stockSummary.isLowStock ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+                <div className="flex items-center gap-1.5">
+                  {!isCaregiverUser && (
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        openEditPanelModal('STATUS');
+                      }}
+                      className="w-7 h-7 rounded-lg bg-white/20 hover:bg-white hover:text-gray-900 flex items-center justify-center transition-colors"
+                      title="Editar Status e Margem de Alerta"
+                    >
+                      <Edit3 size={13} />
+                    </button>
+                  )}
+                  {stockSummary.isLowStock ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+                </div>
               </div>
               <h4 className="text-lg font-black tracking-tight">
                 {stockSummary.isLowStock ? "ALERTA DE ESTOQUE BAIXO" : "ESTOQUE REGULAR"}
               </h4>
               <p className="text-xs opacity-90 mt-1 leading-tight">
-                {stockSummary.isLowStock 
-                  ? `Estoque abaixo da margem de segurança (${stockSummary.safetyThresholdUnidades} un). Providencie reposição.` 
-                  : `Estoque suficiente para aproximadamente ${stockSummary.daysOfAutonomy} dias de uso.`
+                {panelConfig.customStatusMessage?.trim()
+                  ? panelConfig.customStatusMessage
+                  : stockSummary.isLowStock
+                    ? `Estoque abaixo da margem de segurança (${stockSummary.safetyThresholdUnidades} un). Providencie reposição.`
+                    : `Estoque suficiente para aproximadamente ${stockSummary.daysOfAutonomy} dias de uso.`
                 }
               </p>
             </div>
@@ -1015,7 +1594,11 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
             {!isCaregiverUser && (
               <div className="pt-2">
                 <button
-                  onClick={() => setIsStockModalOpen(true)}
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    openNewStockEntryModal();
+                  }}
                   className="w-full py-2 bg-white text-gray-900 hover:bg-gray-100 rounded-xl text-xs font-black transition-all shadow-xs flex items-center justify-center gap-1.5"
                 >
                   <PlusCircle size={14} />
@@ -1025,10 +1608,240 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
             )}
           </div>
         </div>
+
+        {/* BARRA CONTEXTUAL DE ATALHOS E EDIÇÃO DO PAINEL SELECIONADO */}
+        <AnimatePresence>
+          {(isPanelSelected || selectedPillar) && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden"
+            >
+              <div className="bg-gray-50 dark:bg-gray-800/60 border border-emerald-200/70 dark:border-emerald-900/50 rounded-2xl p-4 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-gray-800 dark:text-gray-100">
+                    <Sparkles size={15} className="text-emerald-600" />
+                    <span>
+                      {selectedPillar === 'ENTRADA' && 'Atalhos e Edição • 1. Entrada Total'}
+                      {selectedPillar === 'SAIDA' && 'Atalhos e Edição • 2. Total de Saídas'}
+                      {selectedPillar === 'SALDO' && 'Atalhos e Edição • 3. Saldo Atual em Estoque'}
+                      {selectedPillar === 'STATUS' && 'Atalhos e Edição • 4. Status do Estoque'}
+                      {!selectedPillar && 'Painel Selecionado • Atalhos Rápidos e Edição'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPanelSelected(false);
+                      setSelectedPillar(null);
+                    }}
+                    className="text-[11px] font-bold text-gray-500 hover:text-gray-800 dark:hover:text-white inline-flex items-center gap-1 self-start sm:self-auto"
+                  >
+                    <X size={14} /> Fechar seleção
+                  </button>
+                </div>
+
+                {/* Botões de Atalho Contextuais */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {(!selectedPillar || selectedPillar === 'ENTRADA') && (
+                    <>
+                      {!isCaregiverUser && (
+                        <button
+                          type="button"
+                          onClick={openNewStockEntryModal}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all"
+                        >
+                          <PackagePlus size={14} /> + Nova Entrada
+                        </button>
+                      )}
+                      {!isCaregiverUser && onNavigateProductionTab && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateProductionTab('final')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-emerald-400 text-xs font-bold transition-all"
+                        >
+                          <ExternalLink size={14} className="text-emerald-600" /> Abrir Embalagem (Fábrica)
+                        </button>
+                      )}
+                      {!isCaregiverUser && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPanelModal('ENTRADA')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all"
+                        >
+                          <Edit3 size={14} /> Editar Valores de Entrada
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {(!selectedPillar || selectedPillar === 'SAIDA') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => scrollToContentSection('GRID')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-rose-400 text-xs font-bold transition-all"
+                      >
+                        <Heart size={14} className="text-rose-500" /> Consumo por Idoso
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => scrollToContentSection('HISTORY')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-rose-400 text-xs font-bold transition-all"
+                      >
+                        <History size={14} className="text-rose-500" /> Histórico de Saídas ({dailyLogs.length})
+                      </button>
+                      {!isCaregiverUser && onNavigateProductionTab && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateProductionTab('donations')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-rose-400 text-xs font-bold transition-all"
+                        >
+                          <ExternalLink size={14} className="text-rose-500" /> Abrir Doações Entregues
+                        </button>
+                      )}
+                      {!isCaregiverUser && selectedPillar === 'SAIDA' && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPanelModal('SAIDA')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all"
+                        >
+                          <Edit3 size={14} /> Editar Saídas / Demanda
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {(!selectedPillar || selectedPillar === 'SALDO') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => scrollToContentSection('STOCK')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-blue-400 text-xs font-bold transition-all"
+                      >
+                        <BarChart3 size={14} className="text-blue-600" /> Gráficos e Projeções
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsReportModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-blue-400 text-xs font-bold transition-all"
+                      >
+                        <FileText size={14} className="text-emerald-600" /> Relatório Oficial
+                      </button>
+                      {!isCaregiverUser && selectedPillar === 'SALDO' && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPanelModal('SALDO')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all"
+                        >
+                          <Edit3 size={14} /> Ajustar Saldo / Meta Mensal
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {selectedPillar === 'STATUS' && (
+                    <>
+                      {!isCaregiverUser && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPanelModal('STATUS')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all"
+                        >
+                          <Sliders size={14} /> Editar Margem de Alerta e Mensagem
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleTogglePinShortcut}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-all"
+                      >
+                        {isPinnedAsShortcut ? <PinOff size={14} /> : <Pin size={14} />}
+                        {isPinnedAsShortcut ? 'Remover Atalho Global' : 'Fixar como Atalho Global'}
+                      </button>
+                    </>
+                  )}
+
+                  {!isCaregiverUser && stockSummary.hasManualOverrides && (
+                    <button
+                      type="button"
+                      onClick={handleResetPanelOverrides}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-gray-900 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 hover:bg-amber-50 text-xs font-bold transition-all"
+                    >
+                      <RotateCcw size={13} /> Restaurar Automático
+                    </button>
+                  )}
+                </div>
+
+                {/* Lista Editável de Entradas Manuais de Estoque (Exibida ao clicar no Pilar 1) */}
+                {selectedPillar === 'ENTRADA' && !isCaregiverUser && (
+                  <div className="pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-black text-gray-700 dark:text-gray-200 uppercase tracking-wider">
+                        Entradas / Doações Registradas ({stockEntries.length})
+                      </span>
+                      <span className="text-[11px] text-gray-500">
+                        Total manual: <strong className="text-emerald-600">{stockSummary.autoManualStockEntries.toLocaleString('pt-BR')} un</strong>
+                      </span>
+                    </div>
+
+                    {stockEntries.length === 0 ? (
+                      <p className="text-xs text-gray-400 italic py-2">
+                        Nenhuma entrada manual cadastrada ainda. Clique em "+ Nova Entrada" para registrar.
+                      </p>
+                    ) : (
+                      <div className="max-h-52 overflow-y-auto divide-y divide-gray-200/70 dark:divide-gray-700 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700">
+                        {stockEntries.map(entry => (
+                          <div key={entry.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-black text-emerald-700 dark:text-emerald-400">
+                                  +{entry.quantity.toLocaleString('pt-BR')} un
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                                  {entry.origin === 'DOACAO' ? 'Doação' : entry.origin === 'PRODUCAO_EXTRA' ? 'Produção Extra' : entry.origin === 'COMPRA' ? 'Compra' : 'Ajuste'}
+                                </span>
+                                <span className="text-[11px] text-gray-500">
+                                  {formatDateBR(entry.date)}
+                                </span>
+                              </div>
+                              {entry.notes && (
+                                <p className="text-[11px] text-gray-500 truncate mt-0.5">{entry.notes}</p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditStockEntryModal(entry)}
+                                className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-100 transition-colors"
+                                title="Editar Entrada"
+                              >
+                                <Edit3 size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteStockEntry(entry.id)}
+                                className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 transition-colors"
+                                title="Excluir Entrada"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* TABS DE NAVEGAÇÃO INTERNA DO MÓDULO */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-gray-100 dark:bg-gray-800/80 p-1.5 rounded-2xl">
+      <div ref={contentSectionsRef} className="flex flex-wrap items-center justify-between gap-3 bg-gray-100 dark:bg-gray-800/80 p-1.5 rounded-2xl scroll-mt-24">
         <div className="flex items-center gap-1">
           <button
             onClick={() => setActiveSection('GRID')}
@@ -1491,19 +2304,35 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                         {log.quantity} fraldas
                       </td>
                       <td className="py-3.5 px-4 text-gray-600 dark:text-gray-400">
-                        {(log.quantity / DIAPERS_PER_PACKAGE).toFixed(2)} pacotes
+                        {(log.quantity / diapersPerPackage).toFixed(2)} pacotes
                       </td>
                       <td className="py-3.5 px-4 text-xs text-gray-500">
                         {log.createdBy || 'Sistema'}
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={() => handleDeleteLog(log.id)}
-                          className="p-1.5 bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/40 dark:text-red-400 rounded-lg transition-colors"
-                          title="Excluir Lançamento"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => setEditingUsage({
+                              elderlyId: log.elderlyId,
+                              elderlyName: log.elderlyName,
+                              usesDiapers: (log.quantity || 0) > 0,
+                              diapersPerDay: log.quantity || 0,
+                              date: log.date || getTodayString(),
+                              notes: log.notes || ''
+                            })}
+                            className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400 rounded-lg transition-colors"
+                            title="Editar Lançamento"
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteLog(log.id)}
+                            className="p-1.5 bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/40 dark:text-red-400 rounded-lg transition-colors"
+                            title="Excluir Lançamento"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1614,7 +2443,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                     <Tooltip />
                     <Legend />
                     <Bar yAxisId="left" dataKey="fraldas" name="Total Fraldas" fill="#059669" radius={[6, 6, 0, 0]} />
-                    <Bar yAxisId="right" dataKey="pacotes" name="Pacotes (14 un)" fill="#6366F1" radius={[6, 6, 0, 0]} />
+                    <Bar yAxisId="right" dataKey="pacotes" name={`Pacotes (${diapersPerPackage} un)`} fill="#6366F1" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1651,10 +2480,10 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
         </div>
       )}
 
-      {/* MODAL 1: LANÇAR ENTRADA DE ESTOQUE (DOAÇÃO / PRODUÇÃO / COMPRA) */}
+      {/* MODAL 1: LANÇAR / EDITAR ENTRADA DE ESTOQUE (DOAÇÃO / PRODUÇÃO / COMPRA) */}
       <AnimatePresence>
         {isStockModalOpen && (
-          <div className="fixed inset-0 z-[70] overflow-y-auto bg-black/60 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center min-h-screen" onClick={() => setIsStockModalOpen(false)}>
+          <div className="fixed inset-0 z-[70] overflow-y-auto bg-black/60 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center min-h-screen" onClick={() => { setIsStockModalOpen(false); setEditingStockEntryId(null); }}>
             <motion.div
               initial={{ opacity: 0, scale: 0.98, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1666,12 +2495,12 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                 <div>
                   <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-widest">Integração de Estoque</span>
                   <h3 className="text-lg font-black text-gray-900 dark:text-white">
-                    Registrar Entrada de Fraldas
+                    {editingStockEntryId ? 'Editar Entrada de Fraldas' : 'Registrar Entrada de Fraldas'}
                   </h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIsStockModalOpen(false)}
+                  onClick={() => { setIsStockModalOpen(false); setEditingStockEntryId(null); }}
                   className="p-2 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-red-100 dark:hover:bg-red-950/50 text-gray-600 hover:text-red-600 dark:text-gray-300 dark:hover:text-red-400 transition-colors flex items-center justify-center shrink-0 border border-transparent hover:border-red-200"
                   title="Fechar Janela"
                   aria-label="Fechar"
@@ -1719,7 +2548,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                           onClick={() => setStockForm(prev => ({ ...prev, unitType: 'PACOTES' }))}
                           className={cn("px-2.5 py-1 rounded-md transition-all", stockForm.unitType === 'PACOTES' ? "bg-emerald-600 text-white" : "text-gray-500")}
                         >
-                          Pacotes (14 un)
+                          Pacotes ({diapersPerPackage} un)
                         </button>
                         <button
                           type="button"
@@ -1741,9 +2570,9 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                     />
 
                     <p className="text-[11px] text-gray-400 italic">
-                      {stockForm.unitType === 'PACOTES' 
-                        ? `Equivale a ${(stockForm.quantity * DIAPERS_PER_PACKAGE)} fraldas individuais adicionadas ao saldo.`
-                        : `Equivale a ~${Math.floor(stockForm.quantity / DIAPERS_PER_PACKAGE)} pacotes completos de 14 un.`
+                      {stockForm.unitType === 'PACOTES'
+                        ? `Equivale a ${(stockForm.quantity * diapersPerPackage).toLocaleString('pt-BR')} fraldas individuais adicionadas ao saldo.`
+                        : `Equivale a ~${Math.floor(stockForm.quantity / diapersPerPackage).toLocaleString('pt-BR')} pacotes completos de ${diapersPerPackage} un.`
                       }
                     </p>
                   </div>
@@ -1763,7 +2592,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                   <div className="flex gap-3 pt-2">
                     <button
                       type="button"
-                      onClick={() => setIsStockModalOpen(false)}
+                      onClick={() => { setIsStockModalOpen(false); setEditingStockEntryId(null); }}
                       className="flex-1 py-2.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-xl text-xs font-bold"
                     >
                       Cancelar
@@ -1772,7 +2601,7 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                       type="submit"
                       className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md transition-all active:scale-95"
                     >
-                      Salvar Entrada
+                      {editingStockEntryId ? 'Salvar Alterações' : 'Salvar Entrada'}
                     </button>
                   </div>
                 </form>
@@ -2197,9 +3026,9 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                     </span>
                   </div>
                   <div className="text-right">
-                    <span className="text-[10px] text-slate-400 font-bold uppercase block">Pacotes de 14 un</span>
+                    <span className="text-[10px] text-slate-400 font-bold uppercase block">Pacotes de {diapersPerPackage} un</span>
                     <span className="text-sm font-black text-teal-300">
-                      {Math.ceil((totals.dailyDiapers * (reportPeriod === 'DIARIO' ? 1 : reportPeriod === 'MENSAL' ? 30 : reportPeriod === 'SEMESTRAL' ? 180 : 365)) / DIAPERS_PER_PACKAGE).toLocaleString('pt-BR')} pacotes
+                      {Math.ceil((totals.dailyDiapers * (reportPeriod === 'DIARIO' ? 1 : reportPeriod === 'MENSAL' ? 30 : reportPeriod === 'SEMESTRAL' ? 180 : 365)) / diapersPerPackage).toLocaleString('pt-BR')} pacotes
                     </span>
                   </div>
                 </div>
@@ -2246,6 +3075,320 @@ export const DiaperConsumptionTab: React.FC<DiaperConsumptionTabProps> = ({
                 </div>
 
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL 4: EDITAR PAINEL INTEGRADO DE ESTOQUE */}
+      <AnimatePresence>
+        {isEditPanelModalOpen && (
+          <div
+            className="fixed inset-0 z-[75] overflow-y-auto bg-black/60 backdrop-blur-sm p-3 sm:p-6 flex items-center justify-center min-h-screen"
+            onClick={() => setIsEditPanelModalOpen(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 12 }}
+              className="bg-white dark:bg-gray-900 rounded-3xl shadow-2xl w-full max-w-2xl my-auto border border-gray-100 dark:border-gray-800 overflow-hidden flex flex-col max-h-[88vh]"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Cabeçalho */}
+              <div className="p-4 sm:p-5 border-b border-gray-100 dark:border-gray-800 flex justify-between items-start bg-white dark:bg-gray-900 sticky top-0 z-20 shrink-0">
+                <div>
+                  <span className="text-[10px] font-black text-blue-600 uppercase tracking-widest block">
+                    Edição Completa do Painel Integrado
+                  </span>
+                  <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2 mt-0.5">
+                    <Sliders size={18} className="text-blue-600" />
+                    Editar Controle Geral de Estoque
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    Deixe os campos numéricos vazios para manter o cálculo automático em tempo real ou informe valores manuais para ajustar o painel.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsEditPanelModalOpen(false)}
+                  className="p-2 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-red-100 dark:hover:bg-red-950/50 text-gray-600 hover:text-red-600 transition-colors shrink-0"
+                  aria-label="Fechar"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Abas do Editor */}
+              <div className="px-4 sm:px-6 pt-3 pb-2 bg-gray-50/70 dark:bg-gray-800/40 border-b border-gray-100 dark:border-gray-800 flex flex-wrap gap-1.5 shrink-0">
+                {([
+                  { id: 'GERAL', label: 'Geral & Embalagem' },
+                  { id: 'ENTRADA', label: '1. Entradas' },
+                  { id: 'SAIDA', label: '2. Saídas & Demanda' },
+                  { id: 'SALDO', label: '3. Saldo & Meta' },
+                  { id: 'STATUS', label: '4. Status & Alerta' }
+                ] as const).map(tab => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setEditPanelFocusTab(tab.id)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
+                      editPanelFocusTab === tab.id
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:border-blue-300"
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Formulário */}
+              <form onSubmit={handleSavePanelConfig} className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
+                {editPanelFocusTab === 'GERAL' && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">Subtítulo do Painel</label>
+                        <input
+                          type="text"
+                          value={editPanelForm.panelSubtitle}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, panelSubtitle: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">Especificação / Tamanho</label>
+                        <input
+                          type="text"
+                          value={editPanelForm.diaperSizeLabel}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, diaperSizeLabel: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-gray-700 dark:text-gray-300">Título Principal do Painel</label>
+                      <input
+                        type="text"
+                        value={editPanelForm.panelTitle}
+                        onChange={e => setEditPanelForm(prev => ({ ...prev, panelTitle: e.target.value }))}
+                        className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-gray-700 dark:text-gray-300">Unidades por Pacote (padrão: 14)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={editPanelForm.diapersPerPackage}
+                        onChange={e => setEditPanelForm(prev => ({ ...prev, diapersPerPackage: e.target.value }))}
+                        className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-black text-gray-900 dark:text-white"
+                      />
+                      <p className="text-[11px] text-gray-500">
+                        Recalcula automaticamente a quantidade de pacotes fechados, baixados e de entrada em todo o painel.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {editPanelFocusTab === 'ENTRADA' && (
+                  <div className="space-y-4">
+                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
+                      Cálculo automático atual: <strong>Fábrica {stockSummary.autoPackagedFromFactory.toLocaleString('pt-BR')} un</strong> + <strong>Entradas/Doações {stockSummary.autoManualStockEntries.toLocaleString('pt-BR')} un</strong> = <strong>{(stockSummary.autoPackagedFromFactory + stockSummary.autoManualStockEntries).toLocaleString('pt-BR')} un</strong>.
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Fábrica (Embalados) — Manual (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={`Automático: ${stockSummary.autoPackagedFromFactory}`}
+                          value={editPanelForm.factoryPackagedOverride}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, factoryPackagedOverride: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Entradas / Doações — Manual (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={`Automático: ${stockSummary.autoManualStockEntries}`}
+                          value={editPanelForm.manualEntriesOverride}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, manualEntriesOverride: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {editPanelFocusTab === 'SAIDA' && (
+                  <div className="space-y-4">
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                      Cálculo automático atual: <strong>Consumo {stockSummary.autoSaidasLogs.toLocaleString('pt-BR')} un</strong> + <strong>Doações {stockSummary.autoDonationsGiven.toLocaleString('pt-BR')} un</strong> | Demanda diária: <strong>{stockSummary.autoDailyDiapersDemand} un/dia</strong>.
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Consumo dos Idosos — Manual (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={`Automático: ${stockSummary.autoSaidasLogs}`}
+                          value={editPanelForm.elderlyConsumptionOverride}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, elderlyConsumptionOverride: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Doações Entregues — Manual (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={`Automático: ${stockSummary.autoDonationsGiven}`}
+                          value={editPanelForm.donationsGivenOverride}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, donationsGivenOverride: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                        Demanda Diária Atual — Manual (un/dia)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder={`Automático: ${stockSummary.autoDailyDiapersDemand} un/dia`}
+                        value={editPanelForm.dailyDemandOverride}
+                        onChange={e => setEditPanelForm(prev => ({ ...prev, dailyDemandOverride: e.target.value }))}
+                        className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {editPanelFocusTab === 'SALDO' && (
+                  <div className="space-y-4">
+                    <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-800 dark:text-blue-200">
+                      Saldo calculado (Entradas − Saídas): <strong>{stockSummary.saldoCalculadoSemAjuste.toLocaleString('pt-BR')} un</strong>. Informe um saldo desejado abaixo para aplicar ajuste de inventário mantendo as movimentações futuras automáticas.
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Saldo Atual Desejado em Estoque (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={`Automático: ${Math.max(0, stockSummary.saldoCalculadoSemAjuste)} un`}
+                          value={editPanelForm.desiredBalance}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, desiredBalance: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Meta Mensal (30d) — Manual (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder={`Automático: ${stockSummary.dailyDiapersDemand * 30} un`}
+                          value={editPanelForm.monthlyGoalOverride}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, monthlyGoalOverride: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {editPanelFocusTab === 'STATUS' && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Alerta de Autonomia Mínima (dias)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={editPanelForm.safetyDaysThreshold}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, safetyDaysThreshold: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                          Margem Mínima de Segurança (un)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={editPanelForm.safetyMinUnits}
+                          onChange={e => setEditPanelForm(prev => ({ ...prev, safetyMinUnits: e.target.value }))}
+                          className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-bold text-gray-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                        Mensagem Personalizada no Cartão de Status (opcional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        placeholder="Deixe em branco para usar a mensagem automática de autonomia/alerta..."
+                        value={editPanelForm.customStatusMessage}
+                        onChange={e => setEditPanelForm(prev => ({ ...prev, customStatusMessage: e.target.value }))}
+                        className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Rodapé de Ações */}
+                <div className="pt-4 border-t border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={savingPanelConfig}
+                    onClick={handleResetPanelOverrides}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-xs font-bold transition-colors"
+                  >
+                    <RotateCcw size={14} /> Restaurar Cálculo Automático
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditPanelModalOpen(false)}
+                      className="flex-1 sm:flex-none px-4 py-2.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-xl text-xs font-bold"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingPanelConfig}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-md transition-all active:scale-95 disabled:opacity-50"
+                    >
+                      <Save size={14} />
+                      {savingPanelConfig ? 'Salvando...' : 'Salvar Alterações'}
+                    </button>
+                  </div>
+                </div>
+              </form>
             </motion.div>
           </div>
         )}

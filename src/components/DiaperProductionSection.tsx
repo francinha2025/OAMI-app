@@ -86,6 +86,8 @@ interface DiaperProductionSectionProps {
   initialTab?: TabType;
   caregiverMode?: boolean;
   onBackToCaregivers?: () => void;
+  focusStockPanelTrigger?: number;
+  openEditorTrigger?: number;
 }
 
 type TabType = 'raw' | 'wip' | 'final' | 'dashboard' | 'donations' | 'beneficiaries' | 'consumption';
@@ -109,7 +111,9 @@ export const DiaperProductionSection: React.FC<DiaperProductionSectionProps> = (
   showToast,
   initialTab,
   caregiverMode,
-  onBackToCaregivers
+  onBackToCaregivers,
+  focusStockPanelTrigger,
+  openEditorTrigger
 }: DiaperProductionSectionProps) => {
   const isCaregiver = Boolean(
     caregiverMode ||
@@ -132,6 +136,12 @@ export const DiaperProductionSection: React.FC<DiaperProductionSectionProps> = (
       setActiveTab(initialTab);
     }
   }, [isCaregiver, initialTab]);
+
+  useEffect(() => {
+    if ((focusStockPanelTrigger && focusStockPanelTrigger > 0) || (openEditorTrigger && openEditorTrigger > 0)) {
+      setActiveTab('consumption');
+    }
+  }, [focusStockPanelTrigger, openEditorTrigger]);
 
   useEffect(() => {
     if (!isCaregiver) {
@@ -1960,6 +1970,7 @@ export const DiaperProductionSection: React.FC<DiaperProductionSectionProps> = (
           finalPackings={finalPackings}
           showToast={showToast}
           isCaregiverMode={true}
+          focusStockPanelTrigger={focusStockPanelTrigger}
         />
       </div>
     );
@@ -2045,7 +2056,10 @@ export const DiaperProductionSection: React.FC<DiaperProductionSectionProps> = (
               user={user} 
               elderly={elderly} 
               finalPackings={finalPackings} 
-              showToast={showToast} 
+              showToast={showToast}
+              onNavigateProductionTab={(tab) => setActiveTab(tab)}
+              focusStockPanelTrigger={focusStockPanelTrigger}
+              openEditorTrigger={openEditorTrigger}
             />
           )}
         </motion.div>

@@ -70,7 +70,10 @@ import {
   Filter,
   ArrowUpDown,
   SlidersHorizontal,
-  MapPin
+  MapPin,
+  Pin,
+  Sliders,
+  Box
 } from 'lucide-react';
 import { 
   format, 
@@ -1610,14 +1613,16 @@ const Login = ({
   );
 };
 
-const Sidebar = ({ user, activeTab, setActiveTab, onLogout, onOpenProfile, isOpen, setIsOpen }: { 
+const Sidebar = ({ user, activeTab, setActiveTab, onLogout, onOpenProfile, isOpen, setIsOpen, isDiaperStockShortcutPinned, onOpenDiaperStockShortcut }: { 
   user: User, 
   activeTab: string, 
   setActiveTab: (tab: string) => void,
   onLogout: () => void,
   onOpenProfile: () => void,
   isOpen: boolean,
-  setIsOpen: (open: boolean) => void
+  setIsOpen: (open: boolean) => void,
+  isDiaperStockShortcutPinned?: boolean,
+  onOpenDiaperStockShortcut?: (openEditor?: boolean) => void
 }) => {
   const menuGroups = [
     {
@@ -1728,6 +1733,46 @@ const Sidebar = ({ user, activeTab, setActiveTab, onLogout, onOpenProfile, isOpe
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-8 custom-scrollbar">
+          {isDiaperStockShortcutPinned && onOpenDiaperStockShortcut && (
+            <div className="space-y-2.5">
+              <h3 className="px-4 text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-[0.2em] flex items-center gap-1.5">
+                <Pin size={11} />
+                Atalhos Fixados
+              </h3>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenDiaperStockShortcut(false);
+                    if (window.innerWidth < 1024) setIsOpen(false);
+                  }}
+                  className={cn(
+                    "flex-1 flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition-all border",
+                    activeTab === 'diaperProduction'
+                      ? "bg-emerald-600 text-white border-emerald-600 shadow-md"
+                      : "bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 border-amber-200/70 dark:border-amber-800/60 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300"
+                  )}
+                >
+                  <Box size={16} className="shrink-0" />
+                  <span className="truncate" translate="no">Estoque de Fraldas</span>
+                </button>
+                {!(user.role === 'CUIDADORA' || (user.role as string) === 'CUIDADOR' || user.role?.toString().toUpperCase().includes('CUIDADOR')) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenDiaperStockShortcut(true);
+                      if (window.innerWidth < 1024) setIsOpen(false);
+                    }}
+                    className="p-2.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white border border-blue-200/70 dark:border-blue-800/60 transition-all shrink-0"
+                    title="Editar Painel Integrado de Estoque de Fraldas"
+                  >
+                    <Sliders size={15} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {menuGroups.map((group, groupIdx) => {
             const isCaregiverUser = user.role === 'CUIDADORA' || 
               (user.role as string) === 'CUIDADOR' || 
@@ -2356,7 +2401,9 @@ const DashboardSection = ({
   pias,
   onNavigate,
   diaperRawProductions,
-  diaperFinalPackings
+  diaperFinalPackings,
+  isDiaperStockShortcutPinned,
+  onOpenDiaperStockShortcut
 }: { 
   elderly: Elderly[], 
   communityElderly: CommunityElderly[],
@@ -2379,7 +2426,9 @@ const DashboardSection = ({
   pias: PIA[],
   onNavigate: (tab: string) => void,
   diaperRawProductions: DiaperRawProduction[],
-  diaperFinalPackings: DiaperFinalPacking[]
+  diaperFinalPackings: DiaperFinalPacking[],
+  isDiaperStockShortcutPinned?: boolean,
+  onOpenDiaperStockShortcut?: (openEditor?: boolean) => void
 }) => {
   // Aggregate all evolutions
   const allEvolutions = useMemo(() => {
@@ -2536,6 +2585,47 @@ const DashboardSection = ({
           </button>
         </div>
       </div>
+
+      {/* Atalho Fixado: Painel Integrado de Estoque de Fraldas */}
+      {isDiaperStockShortcutPinned && onOpenDiaperStockShortcut && (
+        <div className="bg-gradient-to-r from-emerald-50 via-teal-50/70 to-blue-50 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-blue-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-3xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Box size={22} />
+            </div>
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-amber-700 dark:text-amber-400">
+                <Pin size={11} /> Atalho Fixado • Painel Integrado
+              </div>
+              <h3 className="text-base font-black text-gray-900 dark:text-white">
+                Controle Geral de Estoque de Fraldas Geriátricas
+              </h3>
+              <p className="text-xs text-gray-600 dark:text-gray-300">
+                Acesse diretamente as entradas, saídas, saldo atual e configurações editáveis do estoque.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenDiaperStockShortcut(false)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm transition-all active:scale-95"
+            >
+              <Box size={15} /> Abrir Painel
+            </button>
+            {!(user.role === 'CUIDADORA' || (user.role as string) === 'CUIDADOR' || user.role?.toString().toUpperCase().includes('CUIDADOR')) && (
+              <button
+                type="button"
+                onClick={() => onOpenDiaperStockShortcut(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-white dark:bg-gray-900 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-black transition-all active:scale-95"
+              >
+                <Sliders size={15} /> Editar Painel
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -12276,6 +12366,57 @@ export default function App() {
   });
   const [isCaregiverDiaperView, setIsCaregiverDiaperView] = useState<boolean>(false);
   const [isCaregiverStockView, setIsCaregiverStockView] = useState<boolean>(false);
+  const [isDiaperStockShortcutPinned, setIsDiaperStockShortcutPinned] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('oami-diaper-stock-shortcut') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [diaperStockFocusTrigger, setDiaperStockFocusTrigger] = useState<number>(0);
+  const [diaperStockEditorTrigger, setDiaperStockEditorTrigger] = useState<number>(0);
+
+  const handleOpenDiaperStockShortcut = useCallback((openEditor: boolean = false) => {
+    setActiveTab('diaperProduction');
+    setDiaperStockFocusTrigger(prev => prev + 1);
+    if (openEditor) {
+      setDiaperStockEditorTrigger(prev => prev + 1);
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncLocalShortcut = () => {
+      try {
+        setIsDiaperStockShortcutPinned(localStorage.getItem('oami-diaper-stock-shortcut') === 'true');
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('oami-shortcuts-updated', syncLocalShortcut);
+    window.addEventListener('storage', syncLocalShortcut);
+    return () => {
+      window.removeEventListener('oami-shortcuts-updated', syncLocalShortcut);
+      window.removeEventListener('storage', syncLocalShortcut);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const unsub = onSnapshot(doc(db, 'diaper_stock_panel_config', 'default'), (snap) => {
+      if (snap.exists()) {
+        const pinned = Boolean(snap.data()?.pinnedAsShortcut);
+        setIsDiaperStockShortcutPinned(pinned);
+        try {
+          localStorage.setItem('oami-diaper-stock-shortcut', pinned ? 'true' : 'false');
+        } catch {
+          // ignore
+        }
+      }
+    }, () => {
+      // ignore read errors on optional shortcut config
+    });
+    return () => unsub();
+  }, [user]);
 
   const [tabHistory, setTabHistory] = useState<string[]>(() => {
     const saved = localStorage.getItem('oami-active-tab');
@@ -16214,6 +16355,8 @@ export default function App() {
           onNavigate={(tab) => setActiveTab(tab)}
           diaperRawProductions={diaperRawProductions}
           diaperFinalPackings={diaperFinalPackings}
+          isDiaperStockShortcutPinned={isDiaperStockShortcutPinned}
+          onOpenDiaperStockShortcut={handleOpenDiaperStockShortcut}
         />
       );
       case 'adminAssistant': return (
@@ -16787,6 +16930,8 @@ export default function App() {
             user?.role?.toString().toUpperCase().includes('CUIDADOR')
           }
           initialTab="consumption"
+          focusStockPanelTrigger={diaperStockFocusTrigger}
+          openEditorTrigger={diaperStockEditorTrigger}
           onBackToCaregivers={() => {
             setIsCaregiverDiaperView(false);
             setActiveTab('caregiversArea');
@@ -16836,6 +16981,8 @@ export default function App() {
         onOpenProfile={() => setIsProfileOpen(true)}
         isOpen={isSidebarOpen}
         setIsOpen={setIsSidebarOpen}
+        isDiaperStockShortcutPinned={isDiaperStockShortcutPinned}
+        onOpenDiaperStockShortcut={handleOpenDiaperStockShortcut}
       />
       
       <main className="flex-1 p-4 md:p-8 overflow-y-auto w-full main-content">

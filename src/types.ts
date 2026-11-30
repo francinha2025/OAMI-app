@@ -1340,6 +1340,29 @@ export interface DiaperStockEntry {
   notes?: string;
   createdAt: string;
   createdBy: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface DiaperStockPanelConfig {
+  id?: string;
+  panelTitle?: string;
+  panelSubtitle?: string;
+  diapersPerPackage?: number;
+  diaperSizeLabel?: string;
+  factoryPackagedOverride?: number | null;
+  manualEntriesOverride?: number | null;
+  elderlyConsumptionOverride?: number | null;
+  donationsGivenOverride?: number | null;
+  dailyDemandOverride?: number | null;
+  monthlyGoalOverride?: number | null;
+  stockBalanceAdjustment?: number;
+  safetyDaysThreshold?: number;
+  safetyMinUnits?: number;
+  customStatusMessage?: string;
+  pinnedAsShortcut?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 
