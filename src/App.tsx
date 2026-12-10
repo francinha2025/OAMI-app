@@ -155,6 +155,14 @@ import { CameraModal } from './components/CameraModal';
 import { PhotoUpload } from './components/PhotoUpload';
 import { CaregiversSection } from './components/caregivers/CaregiversSection';
 import LogoOami from './components/LogoOami';
+import { ElderlyCompleteFormModal } from './components/ElderlyCompleteFormModal';
+import { ElderlyDetailProfileModal } from './components/ElderlyDetailProfileModal';
+import { ElderlyPiaModal } from './components/ElderlyPiaModal';
+import {
+  fetchAndAggregateElderlyProfessionalData,
+  invalidatePiaSyncCache,
+  MergedElderlyPiaData,
+} from './lib/elderlyPiaSync';
 import { 
   collection, 
   where, 
@@ -170,7 +178,8 @@ import {
   setDoc,
   getDoc,
   getDocs,
-  deleteField
+  deleteField,
+  writeBatch
 } from 'firebase/firestore';
 import { 
   signInWithPopup,
@@ -2825,6 +2834,7 @@ const DashboardSection = ({
 };
 
 const ElderlySection = ({ 
+  user,
   elderly, 
   evolutions, 
   pias, 
@@ -2836,6 +2846,7 @@ const ElderlySection = ({
   socialPatients,
   nutritionPatients
 }: { 
+  user?: User,
   elderly: Elderly[], 
   evolutions: EvolutionRecord[], 
   pias: PIA[], 
@@ -2879,20 +2890,55 @@ const ElderlySection = ({
   const [customMinAge, setCustomMinAge] = useState<string>('');
   const [customMaxAge, setCustomMaxAge] = useState<string>('');
   const [sortBy, setSortBy] = useState<'name-asc' | 'age-desc' | 'age-asc' | 'entry-desc'>('name-asc');
-  const [selectedElderly, setSelectedElderly] = useState<Elderly | null>(null);
+  const [selectedElderlyId, setSelectedElderlyId] = useState<string | null>(null);
+  const selectedElderly = useMemo(
+    () => (selectedElderlyId ? (elderly || []).find(e => e.id === selectedElderlyId) || null : null),
+    [elderly, selectedElderlyId]
+  );
 
-  const nursingData = selectedElderly ? nursingPatients?.find(p => p.elderlyId === selectedElderly.id) : null;
-  const physioData = selectedElderly ? physioPatients?.find(p => p.elderlyId === selectedElderly.id) : null;
-  const psychData = selectedElderly ? psychPatients?.find(p => p.elderlyId === selectedElderly.id) : null;
-  const pedagogyData = selectedElderly ? pedagogyPatients?.find(p => p.elderlyId === selectedElderly.id) : null;
-  const socialData = selectedElderly ? socialPatients?.find(p => p.elderlyId === selectedElderly.id) : null;
-  const nutritionData = selectedElderly ? nutritionPatients?.find(p => p.elderlyId === selectedElderly.id) : null;
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingElderly, setEditingElderly] = useState<Elderly | null>(null);
+  const [isPiaModalOpen, setIsPiaModalOpen] = useState(false);
+  const [piaTargetElderlyId, setPiaTargetElderlyId] = useState<string | null>(null);
+  const piaTargetElderly = useMemo(
+    () => (piaTargetElderlyId ? (elderly || []).find(e => e.id === piaTargetElderlyId) || null : selectedElderly),
+    [elderly, piaTargetElderlyId, selectedElderly]
+  );
+
+  const [mergedPiaData, setMergedPiaData] = useState<MergedElderlyPiaData | null>(null);
+  const [loadingPiaSync, setLoadingPiaSync] = useState(false);
+  const [savingSync, setSavingSync] = useState(false);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{ isOpen: boolean; type: 'EVOLUCAO' | 'PIA' | 'ELDERLY'; id: string } | null>(null);
+
+  // Keep references to specialty lists to trigger re-sync if props update
+  const activeInspectElderly = isPiaModalOpen ? piaTargetElderly : selectedElderly;
+
+  const runProfessionalSync = useCallback(async (target: Elderly | null, forceRefresh = false) => {
+    if (!target) {
+      setMergedPiaData(null);
+      return;
+    }
+    setLoadingPiaSync(true);
+    try {
+      const aggregated = await fetchAndAggregateElderlyProfessionalData(target, { forceRefresh });
+      setMergedPiaData(aggregated);
+    } catch (err) {
+      console.error('Erro ao consolidar dados das abas profissionais:', err);
+    } finally {
+      setLoadingPiaSync(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeInspectElderly) {
+      runProfessionalSync(activeInspectElderly, false);
+    } else {
+      setMergedPiaData(null);
+    }
+  }, [activeInspectElderly, runProfessionalSync, evolutions.length, pias.length, nursingPatients.length, physioPatients.length, psychPatients.length, pedagogyPatients.length, socialPatients.length, nutritionPatients.length]);
 
   const ageStats = useMemo(() => {
     let range22_59 = 0;
@@ -3065,96 +3111,71 @@ const ElderlySection = ({
     }
   };
 
-  const [formData, setFormData] = useState({
-    name: '',
-    fullName: '',
-    cpf: '',
-    rg: '',
-    susCard: '',
-    birthCertificate: '',
-    naturalidade: '',
-    lastProfession: '',
-    birthDate: '',
-    gender: 'F' as 'M' | 'F' | 'OUTRO',
-    photoUrl: '',
-    entryDate: new Date().toISOString().split('T')[0],
-    address: '',
-    phone: '',
-    responsibleName: '',
-    responsiblePhone: '',
-    schooling: '',
-    literacyLevel: 'ALFABETIZADO' as 'ALFABETIZADO' | 'ANALFABETO' | 'ALFABETIZADO_FUNCIONAL',
-    diseases: '',
-    medications: '',
-    allergies: '',
-    diagnoses: '',
-    physicalLimitations: '',
-    observations: '',
-    status: 'ATIVO' as const
-  });
-
-  const handleAddElderly = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formData.name || !formData.birthDate) return;
-
+  const handleSaveElderly = async (payload: Partial<Elderly>) => {
     setLoading(true);
     try {
-      let finalPhotoUrl = formData.photoUrl;
-      // Se a foto for um Base64 muito grande (mais de 100kb), vamos comprimir antes de salvar
+      let finalPhotoUrl = payload.photoUrl || '';
       if (finalPhotoUrl && finalPhotoUrl.startsWith('data:image') && finalPhotoUrl.length > 100000) {
         try {
           finalPhotoUrl = await compressImage(finalPhotoUrl);
         } catch (err) {
-          console.warn("Falha na compressão preventiva:", err);
+          console.warn('Falha na compressão preventiva:', err);
         }
       }
 
-      const cleanedData = cleanData({ ...formData, photoUrl: finalPhotoUrl });
+      const { id: _ignoredId, ...restPayload } = payload as Elderly;
+      const cleanedData = cleanData({ ...restPayload, photoUrl: finalPhotoUrl });
+
       if (isEditModalOpen && editingElderly) {
         await updateDoc(doc(db, 'elderly', editingElderly.id), {
           ...cleanedData,
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
         });
+        invalidatePiaSyncCache();
+        showToast('Cadastro completo do idoso atualizado com sucesso!');
+        setIsEditModalOpen(false);
+        setEditingElderly(null);
       } else {
         await addDoc(collection(db, 'elderly'), {
           ...cleanedData,
-          createdAt: new Date().toISOString()
+          status: cleanedData.status || 'ATIVO',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
         });
+        invalidatePiaSyncCache();
+        showToast('Novo acolhido cadastrado com sucesso!');
+        setIsAddModalOpen(false);
       }
-      setIsAddModalOpen(false);
-      setIsEditModalOpen(false);
-      setEditingElderly(null);
-      setFormData({
-        name: '',
-        fullName: '',
-        cpf: '',
-        rg: '',
-        susCard: '',
-        birthCertificate: '',
-        naturalidade: '',
-        lastProfession: '',
-        birthDate: '',
-        gender: 'F',
-        photoUrl: '',
-        entryDate: new Date().toISOString().split('T')[0],
-        address: '',
-        phone: '',
-        responsibleName: '',
-        responsiblePhone: '',
-        schooling: '',
-        literacyLevel: 'ALFABETIZADO',
-        diseases: '',
-        medications: '',
-        allergies: '',
-        diagnoses: '',
-        physicalLimitations: '',
-        observations: '',
-        status: 'ATIVO'
-      });
     } catch (err) {
       handleFirestoreError(err, isEditModalOpen ? OperationType.UPDATE : OperationType.CREATE, 'elderly');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handlePersistAutoSyncedFields = async () => {
+    if (!selectedElderly || !mergedPiaData) return;
+    const patch = mergedPiaData.autoDetectedFields;
+    const keys = Object.keys(patch);
+    if (keys.length === 0) {
+      showToast('Nenhuma nova informação pendente para gravar.');
+      return;
+    }
+
+    setSavingSync(true);
+    try {
+      const cleanedPatch = cleanData({
+        ...patch,
+        lastProfessionalSyncAt: mergedPiaData.syncedAt,
+        updatedAt: new Date().toISOString(),
+      });
+      await updateDoc(doc(db, 'elderly', selectedElderly.id), cleanedPatch);
+      invalidatePiaSyncCache();
+      showToast(`${keys.length} informação(ões) sincronizada(s) salva(s) no cadastro!`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `elderly/${selectedElderly.id}`);
+    } finally {
+      setSavingSync(false);
     }
   };
 
@@ -3163,7 +3184,10 @@ const ElderlySection = ({
     try {
       await deleteDoc(doc(db, 'elderly', deleteConfirm.id));
       setDeleteConfirm(null);
-      setSelectedElderly(null);
+      setSelectedElderlyId(null);
+      setPiaTargetElderlyId(null);
+      setIsPiaModalOpen(false);
+      showToast('Acolhido removido com sucesso.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `elderly/${deleteConfirm.id}`);
     }
@@ -3171,52 +3195,12 @@ const ElderlySection = ({
 
   const openEditModal = (e: Elderly) => {
     setEditingElderly(e);
-    setFormData({
-      name: e.name || '',
-      fullName: e.fullName || '',
-      cpf: e.cpf || '',
-      rg: e.rg || '',
-      susCard: e.susCard || '',
-      birthCertificate: e.birthCertificate || '',
-      naturalidade: e.naturalidade || e.naturalness || '',
-      lastProfession: e.lastProfession || '',
-      birthDate: e.birthDate || '',
-      gender: e.gender || 'F',
-      photoUrl: e.photoUrl || '',
-      entryDate: e.entryDate || '',
-      address: e.address || '',
-      phone: e.phone || '',
-      responsibleName: e.responsibleName || '',
-      responsiblePhone: e.responsiblePhone || '',
-      schooling: e.schooling || '',
-      literacyLevel: e.literacyLevel || 'ALFABETIZADO',
-      diseases: e.diseases || '',
-      medications: e.medications || '',
-      allergies: e.allergies || '',
-      diagnoses: e.diagnoses || '',
-      physicalLimitations: e.physicalLimitations || '',
-      observations: e.observations || '',
-      status: e.status || 'ATIVO'
-    });
     setIsEditModalOpen(true);
-    setSelectedElderly(null);
   };
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      const reader = new FileReader();
-      const base64 = await new Promise<string>((resolve) => {
-        reader.onloadend = () => resolve(reader.result as string);
-        reader.readAsDataURL(file);
-      });
-      const compressed = await compressImage(base64);
-      setFormData(prev => ({ ...prev, photoUrl: compressed }));
-    } catch (err) {
-      console.error("Erro ao comprimir foto do idoso:", err);
-    }
+  const openPiaDirectly = (e: Elderly) => {
+    setPiaTargetElderlyId(e.id);
+    setIsPiaModalOpen(true);
   };
 
   return (
@@ -3228,7 +3212,6 @@ const ElderlySection = ({
           if (deleteConfirm?.type === 'ELDERLY') {
             await handleDeleteElderly();
           } else {
-            // Logic to delete other types if needed
             console.log(`Deleting ${deleteConfirm?.type} with id ${deleteConfirm?.id}`);
           }
         }}
@@ -3240,298 +3223,22 @@ const ElderlySection = ({
           : 'Tem certeza que deseja excluir este registro de evolução profissional?'}
       />
 
-      <AnimatePresence>
-        {(isAddModalOpen || isEditModalOpen) && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[60] flex items-center justify-center p-4"
-          >
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-gray-900 rounded-3xl w-full max-w-2xl p-8 shadow-2xl overflow-y-auto max-h-[90vh]"
-            >
-              <div className="flex justify-between items-center mb-6">
-                <h3 className="text-2xl font-bold text-gray-800 dark:text-white flex items-center gap-2">
-                  {isEditModalOpen ? <Edit2 className="text-blue-600" /> : <Plus className="text-green-600" />}
-                  {isEditModalOpen ? 'Editar Acolhido' : 'Novo Acolhido'}
-                </h3>
-                <button onClick={() => { setIsAddModalOpen(false); setIsEditModalOpen(false); }} className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors">
-                  <X size={24} className="text-gray-400 dark:text-gray-500" />
-                </button>
-              </div>
-
-              <form onSubmit={handleAddElderly} className="space-y-6">
-                <div className="flex flex-col items-center mb-6">
-                  <div className="relative group">
-                    <div className="w-32 h-32 bg-gray-100 dark:bg-gray-800 rounded-3xl overflow-hidden border-2 border-dashed border-gray-300 dark:border-gray-700 flex items-center justify-center transition-all group-hover:border-green-500">
-                      {formData.photoUrl ? (
-                        <img src={formData.photoUrl} alt="Preview" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                      ) : (
-                        <div className="flex flex-col items-center text-gray-400 dark:text-gray-500">
-                          <Camera size={32} />
-                          <span className="text-[10px] font-bold mt-2 uppercase tracking-widest">Foto</span>
-                        </div>
-                      )}
-                    </div>
-                    <label className="absolute inset-0 cursor-pointer flex items-center justify-center bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity rounded-3xl">
-                      <Upload className="text-white" size={24} />
-                      <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-                    </label>
-                    {formData.photoUrl && (
-                      <button 
-                        type="button"
-                        onClick={() => setFormData({...formData, photoUrl: ''})}
-                        className="absolute -top-2 -right-2 p-1.5 bg-red-500 text-white rounded-full shadow-lg hover:bg-red-600 transition-colors"
-                      >
-                        <X size={14} />
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[10px] text-gray-400 dark:text-gray-600 font-bold mt-3 uppercase tracking-tighter">Clique para enviar foto ou arrastar</p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Nome Curto (Apelido)</label>
-                    <input 
-                      type="text" 
-                      placeholder="Ex: Dona Maria"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.name}
-                      onChange={e => setFormData({...formData, name: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Nome Completo</label>
-                    <input 
-                      type="text" 
-                      placeholder="Nome completo conforme documento"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.fullName}
-                      onChange={e => setFormData({...formData, fullName: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">CPF</label>
-                    <input 
-                      type="text" 
-                      placeholder="000.000.000-00"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.cpf}
-                      onChange={e => setFormData({...formData, cpf: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Certidão de Nascimento</label>
-                    <input 
-                      type="text" 
-                      placeholder="Nº da Certidão"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.birthCertificate}
-                      onChange={e => setFormData({...formData, birthCertificate: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Data de Nascimento</label>
-                    <input 
-                      type="date" 
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.birthDate}
-                      onChange={e => setFormData({...formData, birthDate: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
-                      <MapPin size={15} className="text-emerald-600 dark:text-emerald-400" />
-                      Naturalidade (Cidade/UF)
-                    </label>
-                    <input 
-                      type="text" 
-                      placeholder="Ex: Manaus/AM ou Salvador/BA"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.naturalidade}
-                      onChange={e => setFormData({...formData, naturalidade: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Gênero</label>
-                    <select
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.gender}
-                      onChange={e => setFormData({...formData, gender: e.target.value as any})}
-                    >
-                      <option value="M">Masculino</option>
-                      <option value="F">Feminino</option>
-                      <option value="OUTRO">Outro</option>
-                    </select>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">RG</label>
-                    <input 
-                      type="text" 
-                      placeholder="Nº do RG"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.rg || ''}
-                      onChange={e => setFormData({...formData, rg: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Cartão SUS</label>
-                    <input 
-                      type="text" 
-                      placeholder="Nº do Cartão SUS"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.susCard || ''}
-                      onChange={e => setFormData({...formData, susCard: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2 md:col-span-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Endereço de Origem</label>
-                    <input 
-                      type="text" 
-                      placeholder="Rua, Número, Bairro, Cidade"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.address || ''}
-                      onChange={e => setFormData({...formData, address: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Responsável Legal</label>
-                    <input 
-                      type="text" 
-                      placeholder="Nome do Responsável"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.responsibleName || ''}
-                      onChange={e => setFormData({...formData, responsibleName: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Telefone Responsável</label>
-                    <input 
-                      type="tel" 
-                      placeholder="(00) 0 0000-0000"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.responsiblePhone || ''}
-                      onChange={e => setFormData({...formData, responsiblePhone: e.target.value})}
-                    />
-                  </div>
-                  
-                  <div className="md:col-span-2 pt-4 border-t border-gray-100 dark:border-gray-800">
-                    <h4 className="text-xs font-black text-gray-400 uppercase tracking-widest mb-4">Informações Multidisciplinares Sincronizadas</h4>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Escolaridade</label>
-                    <input 
-                      type="text" 
-                      placeholder="Grau de instrução"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.schooling || ''}
-                      onChange={e => setFormData({...formData, schooling: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Alfabetização</label>
-                    <select
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.literacyLevel}
-                      onChange={e => setFormData({...formData, literacyLevel: e.target.value as any})}
-                    >
-                      <option value="ALFABETIZADO">Alfabetizado</option>
-                      <option value="ANALFABETO">Analfabeto</option>
-                      <option value="ALFABETIZADO_FUNCIONAL">Alfabetizado Funcional</option>
-                    </select>
-                  </div>
-
-                  <div className="md:col-span-2 space-y-4">
-                    <div className="space-y-2">
-                      <label className="text-sm font-bold text-red-600 dark:text-red-400 flex items-center gap-2">
-                        <ShieldAlert size={14} /> Doenças / Comorbidades
-                      </label>
-                      <textarea 
-                        className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-red-500 text-gray-800 dark:text-white h-20"
-                        value={formData.diseases || ''}
-                        onChange={e => setFormData({...formData, diseases: e.target.value})}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-bold text-amber-600 dark:text-amber-400 flex items-center gap-2">
-                        <ClipboardList size={14} /> Medicações em Uso
-                      </label>
-                      <textarea 
-                        className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-amber-500 text-gray-800 dark:text-white h-20"
-                        value={formData.medications || ''}
-                        onChange={e => setFormData({...formData, medications: e.target.value})}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Diagnósticos / Observações Gerais</label>
-                      <textarea 
-                        className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white h-24"
-                        value={formData.observations || ''}
-                        onChange={e => setFormData({...formData, observations: e.target.value})}
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Data de Entrada</label>
-                    <input 
-                      type="date" 
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.entryDate}
-                      onChange={e => setFormData({...formData, entryDate: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Última Profissão</label>
-                    <input 
-                      type="text" 
-                      placeholder="Ex: Agricultor"
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.lastProfession}
-                      onChange={e => setFormData({...formData, lastProfession: e.target.value})}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-700 dark:text-gray-300">Status</label>
-                    <select 
-                      className="w-full p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl outline-none focus:ring-2 focus:ring-green-500 text-gray-800 dark:text-white"
-                      value={formData.status}
-                      onChange={e => setFormData({...formData, status: e.target.value as any})}
-                    >
-                      <option value="ATIVO">Ativo</option>
-                      <option value="INATIVO">Inativo</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="pt-6 flex gap-4">
-                  <button 
-                    type="button"
-                    onClick={() => { setIsAddModalOpen(false); setIsEditModalOpen(false); }}
-                    className="flex-1 py-3 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 font-bold rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button 
-                    disabled={loading}
-                    className={cn(
-                      "flex-1 py-3 text-white font-bold rounded-xl shadow-lg transition-colors disabled:opacity-50",
-                      isEditModalOpen ? "bg-blue-600 hover:bg-blue-700" : "bg-green-600 hover:bg-green-700"
-                    )}
-                  >
-                    <span translate="no">{loading ? 'Salvando...' : isEditModalOpen ? 'Salvar Alterações' : 'Cadastrar Acolhido'}</span>
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Complete 8-Block (A-H) Registration / Edit Form Modal */}
+      <ElderlyCompleteFormModal
+        isOpen={isAddModalOpen || isEditModalOpen}
+        mode={isEditModalOpen ? 'edit' : 'create'}
+        initialElderly={editingElderly}
+        defaultProfessionalName={user?.name}
+        loading={loading}
+        onClose={() => {
+          setIsAddModalOpen(false);
+          setIsEditModalOpen(false);
+          setEditingElderly(null);
+        }}
+        onSubmit={handleSaveElderly}
+        onCompressImage={compressImage}
+        showToast={showToast}
+      />
 
       {/* Header com Busca, Ações e Filtro de Faixa Etária */}
       <div className="space-y-4 bg-white dark:bg-gray-900 p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm">
@@ -3862,45 +3569,45 @@ const ElderlySection = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filtered.map((elderly) => {
-            const age = calculateAge(elderly.birthDate);
+          {filtered.map((elderlyItem) => {
+            const age = calculateAge(elderlyItem.birthDate);
             const ageCat = getElderlyAgeCategory(age);
             return (
               <motion.div 
-                key={elderly.id}
-                layoutId={elderly.id}
-                onClick={() => setSelectedElderly(elderly)}
+                key={elderlyItem.id}
+                layoutId={elderlyItem.id}
+                onClick={() => setSelectedElderlyId(elderlyItem.id)}
                 className="bg-white dark:bg-gray-900 p-5 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 hover:shadow-md hover:border-green-300 dark:hover:border-green-800 transition-all cursor-pointer group"
               >
                 <div className="flex items-start gap-4">
                   <div className="w-16 h-16 bg-green-100 dark:bg-green-900/30 rounded-2xl flex items-center justify-center text-green-600 dark:text-green-400 font-bold text-xl group-hover:bg-green-600 group-hover:text-white transition-all overflow-hidden shadow-sm shrink-0">
-                    {elderly.photoUrl ? (
-                      <img src={elderly.photoUrl} alt={elderly.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    {elderlyItem.photoUrl ? (
+                      <img src={elderlyItem.photoUrl} alt={elderlyItem.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                     ) : (
-                      elderly.name.charAt(0)
+                      elderlyItem.name.charAt(0)
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">
-                      <h4 className="font-bold text-gray-800 dark:text-white truncate text-base">{elderly.name}</h4>
+                      <h4 className="font-bold text-gray-800 dark:text-white truncate text-base">{elderlyItem.name}</h4>
                       <span className={cn(
                         "px-2 py-0.5 text-[10px] font-bold rounded-full uppercase shrink-0",
-                        elderly.status === 'ATIVO' 
+                        elderlyItem.status === 'ATIVO' 
                           ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400" 
                           : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400"
                       )}>
-                        {elderly.status}
+                        {elderlyItem.status}
                       </span>
                     </div>
 
-                    {elderly.fullName && elderly.fullName !== elderly.name && (
-                      <p className="text-xs text-gray-500 dark:text-gray-400 truncate mb-1">{elderly.fullName}</p>
+                    {elderlyItem.fullName && elderlyItem.fullName !== elderlyItem.name && (
+                      <p className="text-xs text-gray-500 dark:text-gray-400 truncate mb-1">{elderlyItem.fullName}</p>
                     )}
 
                     {/* Faixa Etária, Idade e Naturalidade */}
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className={cn(
-                        "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold",
+                        "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold tabular-nums",
                         ageCat.badgeColor
                       )}>
                         <Cake size={12} />
@@ -3909,17 +3616,28 @@ const ElderlySection = ({
                       <span className="px-2 py-0.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-lg text-[10px] font-medium">
                         {ageCat.label}
                       </span>
-                      {(elderly.naturalidade || elderly.naturalness) && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-lg text-[10px] font-semibold border border-emerald-100 dark:border-emerald-800/40 truncate max-w-[140px]" title={`Natural de: ${elderly.naturalidade || elderly.naturalness}`}>
+                      {(elderlyItem.naturalidade || elderlyItem.naturalness) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-lg text-[10px] font-semibold border border-emerald-100 dark:border-emerald-800/40 truncate max-w-[140px]" title={`Natural de: ${elderlyItem.naturalidade || elderlyItem.naturalness}`}>
                           <MapPin size={10} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-                          {elderly.naturalidade || elderly.naturalness}
+                          {elderlyItem.naturalidade || elderlyItem.naturalness}
                         </span>
                       )}
                     </div>
 
-                    <div className="mt-2.5 pt-2 border-t border-gray-100 dark:border-gray-800/60 flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
-                      <span>Nasc: {safeFormat(elderly.birthDate, 'dd/MM/yyyy', 'N/I')}</span>
-                      <span>Entrada: {formatLocalDate(elderly.entryDate)}</span>
+                    <div className="mt-2.5 pt-2 border-t border-gray-100 dark:border-gray-800/60 flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+                      <span className="tabular-nums">Nasc: {safeFormat(elderlyItem.birthDate, 'dd/MM/yyyy', 'N/I')}</span>
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          openPiaDirectly(elderlyItem);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-semibold transition-colors shrink-0"
+                        title="Gerar / Imprimir Plano Individual de Atendimento (PIA)"
+                      >
+                        <Printer size={11} />
+                        Gerar PIA
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -3929,398 +3647,56 @@ const ElderlySection = ({
         </div>
       )}
 
-      <AnimatePresence>
-        {selectedElderly && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[60] flex items-center justify-center p-4"
-            onClick={() => setSelectedElderly(null)}
-          >
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-gray-900 rounded-3xl w-full max-w-4xl max-h-[90vh] overflow-y-auto"
-              onClick={e => e.stopPropagation()}
-            >
-              <div className="p-8">
-                <div className="flex justify-between items-start mb-8">
-                  <div className="flex items-center gap-6">
-                    <div className="w-24 h-24 bg-green-600 rounded-3xl flex items-center justify-center text-white text-3xl font-bold shadow-lg overflow-hidden">
-                      {selectedElderly.photoUrl ? (
-                        <img src={selectedElderly.photoUrl} alt={selectedElderly.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                      ) : (
-                        selectedElderly.name.charAt(0)
-                      )}
-                    </div>
-                    <div>
-                      <h2 className="text-3xl font-bold text-gray-800 dark:text-white">{selectedElderly.fullName || selectedElderly.name}</h2>
-                      <div className="flex flex-wrap gap-x-6 gap-y-2 mt-2">
-                        <p className="text-gray-500 dark:text-gray-400 text-sm flex items-center gap-1">
-                          <Calendar size={14} />
-                          Nascimento: {formatLocalDate(selectedElderly.birthDate)}
-                        </p>
-                        <p className="text-gray-500 dark:text-gray-400 text-sm flex items-center gap-1.5">
-                          <Cake size={14} className="text-pink-500" />
-                          <span>Idade:</span>
-                          {(() => {
-                            const age = calculateAge(selectedElderly.birthDate);
-                            const cat = getElderlyAgeCategory(age);
-                            return (
-                              <span className="font-semibold text-gray-800 dark:text-white flex items-center gap-1.5">
-                                {age !== null ? `${age} anos` : 'Não informada'}
-                                <span className={cn("px-2 py-0.5 rounded-md text-[11px] font-bold", cat.badgeColor)}>
-                                  {cat.label}
-                                </span>
-                              </span>
-                            );
-                          })()}
-                        </p>
-                        {selectedElderly.cpf && (
-                          <p className="text-gray-500 dark:text-gray-400 text-sm flex items-center gap-1">
-                            <Shield size={14} />
-                            CPF: {selectedElderly.cpf}
-                          </p>
-                        )}
-                        {(selectedElderly.naturalidade || selectedElderly.naturalness) && (
-                          <p className="text-gray-500 dark:text-gray-400 text-sm flex items-center gap-1">
-                            <MapPin size={14} className="text-emerald-500" />
-                            Natural de: <strong className="text-gray-700 dark:text-gray-300 font-semibold">{selectedElderly.naturalidade || selectedElderly.naturalness}</strong>
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex gap-2 mt-4">
-                        <span className="px-3 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 text-xs font-bold rounded-full uppercase tracking-wider">PIA ATIVO</span>
-                        <span className="px-3 py-1 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 text-xs font-bold rounded-full uppercase tracking-wider">ESTÁVEL</span>
-                      </div>
-                    </div>
-                  </div>
-                  <button onClick={() => setSelectedElderly(null)} className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors">
-                    <X size={24} className="text-gray-400 dark:text-gray-500" />
-                  </button>
-                </div>
+      {/* Complete Individual Resident Profile Modal (Blocks A-H + Professional Sync + GERAR / IMPRIMIR PIA) */}
+      <ElderlyDetailProfileModal
+        elderly={selectedElderly}
+        mergedData={mergedPiaData}
+        loadingSync={loadingPiaSync}
+        savingSync={savingSync}
+        pias={pias}
+        onClose={() => setSelectedElderlyId(null)}
+        onEdit={(resident) => openEditModal(resident)}
+        onDelete={(id) => setDeleteConfirm({ isOpen: true, type: 'ELDERLY', id })}
+        onOpenPia={() => {
+          if (selectedElderly) {
+            setPiaTargetElderlyId(selectedElderly.id);
+            setIsPiaModalOpen(true);
+          }
+        }}
+        onRefreshSync={async () => {
+          if (selectedElderly) {
+            await runProfessionalSync(selectedElderly, true);
+            showToast('Dados atualizados a partir das abas das profissionais!');
+          }
+        }}
+        onPersistAutoSyncedFields={handlePersistAutoSyncedFields}
+      />
 
-                <div className="flex gap-4 mb-8">
-                  <button 
-                    onClick={() => openEditModal(selectedElderly)}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl text-xs font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-all"
-                  >
-                    <Edit2 size={14} />
-                    Editar Perfil
-                  </button>
-                  <button 
-                    onClick={() => setDeleteConfirm({ isOpen: true, type: 'ELDERLY', id: selectedElderly.id })}
-                    className="flex items-center gap-2 px-4 py-2 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900/40 transition-all"
-                  >
-                    <Trash2 size={14} />
-                    Excluir Acolhido
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-                  <div className="md:col-span-2 space-y-8">
-                    <section className="bg-gray-50 dark:bg-gray-800/50 p-6 rounded-2xl border border-gray-100 dark:border-gray-800">
-                      <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4 flex items-center gap-2">
-                        <UserCircle className="text-blue-600 dark:text-blue-400" size={20} />
-                        Informações Pessoais
-                      </h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                        <div>
-                          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Naturalidade</p>
-                          <p className="text-sm font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                            <MapPin size={14} className="text-emerald-600 dark:text-emerald-400" />
-                            {selectedElderly.naturalidade || selectedElderly.naturalness || 'Não informada'}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Última Profissão</p>
-                          <p className="text-sm font-medium text-gray-700 dark:text-gray-300">{selectedElderly.lastProfession || 'Não informada'}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Certidão de Nascimento</p>
-                          <p className="text-sm font-medium text-gray-700 dark:text-gray-300">{selectedElderly.birthCertificate || 'Não informada'}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Data de Entrada</p>
-                          <p className="text-sm font-medium text-gray-700 dark:text-gray-300">{formatLocalDate(selectedElderly.entryDate)}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Status Institucional</p>
-                          <p className="text-sm font-bold text-green-600 dark:text-green-400">{selectedElderly.status}</p>
-                        </div>
-                      </div>
-                    </section>
-
-                    <section>
-                      <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4 flex items-center gap-2">
-                        <FileText className="text-green-600 dark:text-green-400" size={20} />
-                        Plano Individual de Atendimento (PIA)
-                      </h3>
-                      {(pias || []).filter(p => p.elderlyId === selectedElderly.id).length > 0 ? (
-                        (pias || []).filter(p => p.elderlyId === selectedElderly.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 1).map(pia => (
-                          <div key={pia.id} className="bg-gray-50 dark:bg-gray-800/50 p-6 rounded-2xl border border-gray-100 dark:border-gray-800">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                              <div>
-                                <p className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1">Situação Financeira</p>
-                                <div className="flex flex-wrap gap-2">
-                                  {pia.hasBPC && <span className="px-2 py-1 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 text-[10px] font-bold rounded uppercase">BPC</span>}
-                                  {pia.hasPension && <span className="px-2 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 text-[10px] font-bold rounded uppercase">APOSENTADO</span>}
-                                  {pia.hasLoans && <span className="px-2 py-1 bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 text-[10px] font-bold rounded uppercase">EMPRÉSTIMO</span>}
-                                </div>
-                              </div>
-                              <div>
-                                <p className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1">Vínculo Familiar</p>
-                                <span className="px-2 py-1 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 text-[10px] font-bold rounded uppercase">{pia.familyInvolvement} ENVOLVIMENTO</span>
-                              </div>
-                            </div>
-                            <div className="space-y-4">
-                              <div>
-                                <p className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1">Objetivos</p>
-                                <p className="text-gray-700 dark:text-gray-300 text-sm">{pia.objectives}</p>
-                              </div>
-                              <div>
-                                <p className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1">Ações Estratégicas</p>
-                                <p className="text-gray-700 dark:text-gray-300 text-sm">{pia.actions}</p>
-                              </div>
-                            </div>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="p-6 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-dashed border-gray-200 dark:border-gray-800 text-center text-gray-400 dark:text-gray-500 text-sm">
-                          Nenhum PIA registrado para este acolhido.
-                        </div>
-                      )}
-                    </section>
-
-                    <section>
-                      <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-4 flex items-center gap-2">
-                        <TrendingUp className="text-blue-600 dark:text-blue-400" size={20} />
-                        Evolução Profissional Recente
-                      </h3>
-                      <div className="space-y-4">
-                        {(evolutions || []).filter(ev => ev.elderlyId === selectedElderly.id).length > 0 ? (
-                          (evolutions || []).filter(ev => ev.elderlyId === selectedElderly.id).slice(0, 5).map(ev => (
-                            <div key={ev.id} className="bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-100 dark:border-gray-800 shadow-sm group">
-                              <div className="flex justify-between items-center mb-2">
-                                <span className="text-xs font-bold text-green-600 dark:text-green-400 uppercase">{ROLE_LABELS[ev.professionalRole]}</span>
-                                <div className="flex items-center gap-3">
-                                  <span className="text-xs text-gray-400 dark:text-gray-500">{formatLocalDate(ev.date)}</span>
-                                  <button 
-                                    onClick={() => setDeleteConfirm({ isOpen: true, type: 'EVOLUCAO', id: ev.id })}
-                                    className="p-1 text-gray-300 dark:text-gray-600 hover:text-red-500 dark:hover:text-red-400 transition-colors opacity-0 group-hover:opacity-100"
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                </div>
-                              </div>
-                              <p className="text-sm text-gray-700 dark:text-gray-300">{ev.content}</p>
-                            </div>
-                          ))
-                        ) : (
-                          <div className="p-6 bg-gray-50 dark:bg-gray-800/50 rounded-2xl border border-dashed border-gray-200 dark:border-gray-800 text-center text-gray-400 dark:text-gray-500 text-sm">
-                            Nenhum registro de evolução encontrado.
-                          </div>
-                        )}
-                      </div>
-                    </section>
-                  </div>
-
-                  <div className="space-y-8">
-                    <div className="bg-green-50/75 dark:bg-green-950/20 p-6 rounded-3xl border border-green-100 dark:border-green-900/30 space-y-4">
-                      <div className="flex items-center gap-2 pb-2 border-b border-green-100/50 dark:border-green-900/30">
-                        <Activity className="text-green-600 dark:text-green-400" size={18} />
-                        <h4 className="font-extrabold text-green-800 dark:text-green-300 text-sm uppercase tracking-wider">Informações de Saúde</h4>
-                      </div>
-                      
-                      {/* Enfermagem */}
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-black text-green-700 dark:text-green-400 uppercase tracking-widest flex items-center gap-1.5">
-                          <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
-                          Enfermagem
-                        </h5>
-                        <div className="bg-white/60 dark:bg-gray-800/40 p-3 rounded-2xl text-xs space-y-2 border border-green-100/30 dark:border-green-900/20">
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Diagnóstico: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{nursingData?.diagnosis || 'Não informado'}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Comorbidades: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{nursingData?.comorbidities || 'Não informado'}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Alergias: </span>
-                            <span className="font-bold text-red-600 dark:text-red-400">{nursingData?.allergies || 'Nenhuma'}</span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2 pt-1">
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Risco: </span>
-                              <span className={cn(
-                                "font-bold px-1.5 py-0.5 rounded text-[10px]",
-                                nursingData?.riskLevel === 'ALTO' ? "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400" :
-                                nursingData?.riskLevel === 'MEDIO' ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400" :
-                                "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400"
-                              )}>{nursingData?.riskLevel || 'BAIXO'}</span>
-                            </div>
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Risco de Queda: </span>
-                              <span className="font-bold text-gray-800 dark:text-gray-200">{nursingData?.fallRisk || 'BAIXO'}</span>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Grau Cuidado: </span>
-                              <span className="font-bold text-gray-800 dark:text-gray-200">{nursingData?.careDegree || 'Não informado'}</span>
-                            </div>
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Acamado: </span>
-                              <span className="font-bold text-gray-800 dark:text-gray-200">{nursingData?.isBedridden ? 'Sim' : 'Não'}</span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Fisioterapia */}
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-black text-green-700 dark:text-green-400 uppercase tracking-widest flex items-center gap-1.5">
-                          <div className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                          Fisioterapia
-                        </h5>
-                        <div className="bg-white/60 dark:bg-gray-800/40 p-3 rounded-2xl text-xs space-y-2 border border-green-100/30 dark:border-green-900/20">
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Diagnóstico: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{physioData?.diagnosis || 'Não informado'}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Limitações Físicas: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{physioData?.observations || 'Não informado'}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Psicologia */}
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-black text-green-700 dark:text-green-400 uppercase tracking-widest flex items-center gap-1.5">
-                          <div className="w-1.5 h-1.5 rounded-full bg-purple-500" />
-                          Psicologia
-                        </h5>
-                        <div className="bg-white/60 dark:bg-gray-800/40 p-3 rounded-2xl text-xs space-y-1 border border-green-100/30 dark:border-green-900/20">
-                          <p className="font-bold text-gray-500 dark:text-gray-400">Histórico de Vida:</p>
-                          <p className="text-gray-700 dark:text-gray-300 text-[11px] leading-relaxed line-clamp-3">
-                            {psychData?.lifeHistory || 'Nenhum histórico registrado.'}
-                          </p>
-                          <div className="pt-1 flex justify-between items-center">
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Recebe Visitas:</span>
-                            <span className="font-bold text-gray-800 dark:text-gray-200">{psychData?.hasVisits ? 'Sim' : 'Não'}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="bg-blue-50/70 dark:bg-blue-950/20 p-6 rounded-3xl border border-blue-100 dark:border-blue-900/30 space-y-4">
-                      <div className="flex items-center gap-2 pb-2 border-b border-blue-100/50 dark:border-blue-900/30">
-                        <Users className="text-blue-600 dark:text-blue-400" size={18} />
-                        <h4 className="font-extrabold text-blue-800 dark:text-blue-300 text-sm uppercase tracking-wider">Social, Pedagógico e Nutrição</h4>
-                      </div>
-
-                      {/* Assistente Social */}
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-black text-blue-700 dark:text-blue-400 uppercase tracking-widest flex items-center gap-1.5">
-                          <div className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                          Assistência Social
-                        </h5>
-                        <div className="bg-white/60 dark:bg-gray-800/40 p-3 rounded-2xl text-xs space-y-2 border border-blue-100/30 dark:border-blue-900/20">
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Responsável Legal: </span>
-                            <span className="font-bold text-gray-800 dark:text-gray-200">{socialData?.responsibleName || selectedElderly.responsibleName || 'Não informado'}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Contato Resp.: </span>
-                            <span className="font-bold text-blue-600 dark:text-blue-400">{socialData?.responsiblePhone || selectedElderly.responsiblePhone || 'Não informado'}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Endereço: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{socialData?.address || selectedElderly.address || 'Não informado'}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Benefício: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{socialData?.benefits?.join(', ') || 'Nenhum'}</span>
-                            </div>
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Status: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{socialData?.benefitStatus || 'Não informado'}</span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Pedagoga */}
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-black text-blue-700 dark:text-blue-400 uppercase tracking-widest flex items-center gap-1.5">
-                          <div className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                          Pedagogia
-                        </h5>
-                        <div className="bg-white/60 dark:bg-gray-800/40 p-3 rounded-2xl text-xs space-y-2 border border-blue-100/30 dark:border-blue-900/20">
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Escolaridade: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{pedagogyData?.schooling || 'Não informada'}</span>
-                            </div>
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Nível: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{pedagogyData?.literacyLevel || 'Não informado'}</span>
-                            </div>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Profissão Anterior: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{pedagogyData?.previousProfession || 'Não informada'}</span>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Limitações Cognitivas: </span>
-                            <span className="text-gray-800 dark:text-gray-200">{pedagogyData?.cognitiveLimitations || 'Nenhuma registrada'}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Nutricionista */}
-                      <div className="space-y-2">
-                        <h5 className="text-xs font-black text-blue-700 dark:text-blue-400 uppercase tracking-widest flex items-center gap-1.5">
-                          <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                          Nutrição
-                        </h5>
-                        <div className="bg-white/60 dark:bg-gray-800/40 p-3 rounded-2xl text-xs space-y-2 border border-blue-100/30 dark:border-blue-900/20">
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Tipo Dieta: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{nutritionData?.dietType || 'LIVRE'}</span>
-                            </div>
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400 font-sans">Consistência: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{nutritionData?.consistency || 'NORMAL'}</span>
-                            </div>
-                          </div>
-                          <div>
-                            <span className="font-bold text-gray-500 dark:text-gray-400">Alergias Alimentares: </span>
-                            <span className="font-bold text-red-600 dark:text-red-400">{nutritionData?.allergies?.join(', ') || 'Nenhuma'}</span>
-                          </div>
-                          {nutritionData?.intolerances && nutritionData.intolerances.length > 0 && (
-                            <div>
-                              <span className="font-bold text-gray-500 dark:text-gray-400">Intolerâncias: </span>
-                              <span className="text-gray-800 dark:text-gray-200">{nutritionData.intolerances.join(', ')}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Institutional A4 PIA Preview, Print & PDF Modal */}
+      <ElderlyPiaModal
+        isOpen={isPiaModalOpen}
+        elderly={piaTargetElderly}
+        mergedData={mergedPiaData}
+        loadingSync={loadingPiaSync}
+        emittedBy={user?.name}
+        onClose={() => {
+          setIsPiaModalOpen(false);
+          setPiaTargetElderlyId(null);
+        }}
+        onRefreshSync={async () => {
+          if (piaTargetElderly) {
+            await runProfessionalSync(piaTargetElderly, true);
+            showToast('PIA atualizado com os registros mais recentes das profissionais!');
+          }
+        }}
+        onEditResident={() => {
+          if (piaTargetElderly) {
+            setIsPiaModalOpen(false);
+            openEditModal(mergedPiaData?.resolved || piaTargetElderly);
+          }
+        }}
+        showToast={showToast}
+      />
     </div>
   );
 };
@@ -14074,9 +13450,9 @@ export default function App() {
 
     // 11. Galeria
     if (activeTab === 'gallery') {
-      unsubGallery = onSnapshot(query(collection(db, 'gallery'), orderBy('date', 'desc'), limit(50)), (snapshot) => {
+      unsubGallery = onSnapshot(query(collection(db, 'gallery'), orderBy('date', 'desc'), limit(100)), (snapshot) => {
         const galleryData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as GalleryItem));
-        setAllPhotos(galleryData && galleryData.length > 0 ? galleryData : MOCK_GALLERY);
+        setAllPhotos(galleryData);
       }, (err) => handleFirestoreError(err, OperationType.LIST, 'gallery'));
     }
 
@@ -16374,6 +15750,7 @@ export default function App() {
       );
       case 'elderly': return (
         <ElderlySection 
+          user={user}
           elderly={elderly} 
           evolutions={evolutions} 
           pias={pias} 
@@ -16834,9 +16211,32 @@ export default function App() {
             onDelete={async (id) => {
               try {
                 await deleteDoc(doc(db, 'gallery', id));
-                showToast('Foto removida com sucesso!', 'success');
+                showToast('Foto apagada com sucesso!', 'success');
               } catch (err) {
-                showToast('Erro ao remover foto.', 'error');
+                handleFirestoreError(err, OperationType.DELETE, `gallery/${id}`);
+                showToast('Erro ao apagar foto.', 'error');
+              }
+            }}
+            onDeleteMultiple={async (ids) => {
+              if (!ids.length) return;
+              try {
+                const chunkSize = 450;
+                for (let i = 0; i < ids.length; i += chunkSize) {
+                  const batch = writeBatch(db);
+                  ids.slice(i, i + chunkSize).forEach((photoId) => {
+                    batch.delete(doc(db, 'gallery', photoId));
+                  });
+                  await batch.commit();
+                }
+                showToast(
+                  ids.length === 1
+                    ? 'Foto apagada com sucesso!'
+                    : `${ids.length} fotos apagadas com sucesso!`,
+                  'success'
+                );
+              } catch (err) {
+                handleFirestoreError(err, OperationType.DELETE, 'gallery');
+                showToast('Erro ao apagar fotos selecionadas.', 'error');
               }
             }}
           />

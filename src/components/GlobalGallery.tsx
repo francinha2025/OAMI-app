@@ -1,9 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { 
-  Search, Filter, Calendar, User, 
+  Search, Calendar, User, 
   Image as ImageIcon, Grid, List, 
   Download, Trash2, X, ChevronRight,
-  Clock, Tag, Briefcase, Plus, Loader2
+  Tag, Briefcase, Plus, Loader2,
+  CheckSquare, Square, AlertTriangle, Check
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO } from 'date-fns';
@@ -15,7 +16,8 @@ import { PhotoUpload } from './PhotoUpload';
 
 interface GlobalGalleryProps {
   items: GalleryItem[];
-  onDelete?: (id: string) => void;
+  onDelete?: (id: string) => Promise<void> | void;
+  onDeleteMultiple?: (ids: string[]) => Promise<void> | void;
   onDownload?: (item: GalleryItem) => void;
   onSavePhotos?: (photos: string[], patientId: string, patientName: string, activityType: string, description?: string, category?: GalleryItem['category']) => Promise<void>;
   patients?: Elderly[];
@@ -23,9 +25,21 @@ interface GlobalGalleryProps {
   showToast?: (msg: string, type?: 'success' | 'error') => void;
 }
 
+const safeFormatDate = (dateStr: string | undefined, pattern: string, fallback = '') => {
+  if (!dateStr) return fallback;
+  try {
+    const parsed = parseISO(dateStr);
+    if (Number.isNaN(parsed.getTime())) return fallback;
+    return format(parsed, pattern, { locale: ptBR });
+  } catch {
+    return fallback;
+  }
+};
+
 export const GlobalGallery: React.FC<GlobalGalleryProps> = ({ 
   items, 
   onDelete, 
+  onDeleteMultiple,
   onDownload,
   onSavePhotos,
   patients = [],
@@ -38,6 +52,12 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [selectedCategory, setSelectedCategory] = useState<GalleryItem['category'] | 'ALL'>('ALL');
   
+  // Multi-select & delete confirmation states
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   // Add Photo Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newPhotos, setNewPhotos] = useState<string[]>([]);
@@ -46,6 +66,8 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
   const [description, setDescription] = useState('');
   const [newCategory, setNewCategory] = useState<GalleryItem['category']>('MULTIDISCIPLINAR');
   const [isSaving, setIsSaving] = useState(false);
+
+  const canDelete = Boolean(onDelete || onDeleteMultiple);
 
   const filteredItems = useMemo(() => {
     return (items || []).filter(item => {
@@ -59,18 +81,86 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
       const matchesCategory = selectedCategory === 'ALL' || item.category === selectedCategory;
       
       return matchesSearch && matchesRole && matchesCategory;
-    }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    }).sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
   }, [items, searchTerm, selectedRole, selectedCategory]);
 
   const groupedItems = useMemo(() => {
     const groups: { [key: string]: GalleryItem[] } = {};
     filteredItems.forEach(item => {
-      const date = item.date.split('T')[0];
+      const date = (item.date || '').split('T')[0] || 'sem-data';
       if (!groups[date]) groups[date] = [];
       groups[date].push(item);
     });
     return groups;
   }, [filteredItems]);
+
+  const allFilteredSelected = filteredItems.length > 0 && filteredItems.every(i => selectedIds.includes(i.id));
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]);
+  };
+
+  const handleToggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredItems.map(i => i.id));
+    }
+  };
+
+  const handleToggleSelectionMode = () => {
+    setIsSelectionMode(prev => {
+      if (prev) setSelectedIds([]);
+      return !prev;
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteIds || confirmDeleteIds.length === 0) return;
+    setIsDeleting(true);
+    try {
+      if (confirmDeleteIds.length === 1 && onDelete) {
+        await onDelete(confirmDeleteIds[0]);
+      } else if (onDeleteMultiple) {
+        await onDeleteMultiple(confirmDeleteIds);
+      } else if (onDelete) {
+        for (const id of confirmDeleteIds) {
+          await onDelete(id);
+        }
+      }
+
+      if (selectedItem && confirmDeleteIds.includes(selectedItem.id)) {
+        setSelectedItem(null);
+      }
+      setSelectedIds(prev => prev.filter(id => !confirmDeleteIds.includes(id)));
+      if (isSelectionMode && confirmDeleteIds.length >= selectedIds.length) {
+        setIsSelectionMode(false);
+        setSelectedIds([]);
+      }
+      setConfirmDeleteIds(null);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDownloadItem = (item: GalleryItem) => {
+    if (onDownload) {
+      onDownload(item);
+      return;
+    }
+    try {
+      const link = document.createElement('a');
+      link.href = item.url;
+      link.download = `foto-galeria-${item.id}.jpg`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      showToast?.('Não foi possível baixar a imagem.', 'error');
+    }
+  };
 
   const handleSaveNewPhotos = async () => {
     if (!onSavePhotos || !showToast || !user) return;
@@ -95,18 +185,23 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
       setActivityType('');
       setDescription('');
       setNewCategory('MULTIDISCIPLINAR');
-    } catch (err) {
+    } catch {
       showToast('Erro ao salvar fotos.', 'error');
     } finally {
       setIsSaving(false);
     }
   };
 
+  const itemsPendingDeletion = useMemo(() => {
+    if (!confirmDeleteIds) return [];
+    return (items || []).filter(i => confirmDeleteIds.includes(i.id));
+  }, [confirmDeleteIds, items]);
+
   return (
     <div className="space-y-8">
       {/* Header & Filters */}
       <div className="flex flex-col gap-6 bg-white dark:bg-gray-900 p-6 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-800">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="flex-1 w-full">
             <div className="relative">
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
@@ -120,8 +215,25 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
             </div>
           </div>
           
-          <div className="flex items-center gap-4 w-full md:w-auto">
+          <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+            {canDelete && filteredItems.length > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleSelectionMode}
+                className={cn(
+                  "flex items-center justify-center gap-2 px-5 py-4 font-bold rounded-2xl transition-all whitespace-nowrap border",
+                  isSelectionMode
+                    ? "bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border-red-200 dark:border-red-800"
+                    : "bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700 hover:bg-red-50 hover:text-red-600 hover:border-red-200"
+                )}
+              >
+                {isSelectionMode ? <X size={18} /> : <CheckSquare size={18} />}
+                {isSelectionMode ? 'Cancelar Seleção' : 'Apagar Fotos'}
+              </button>
+            )}
+
             <button 
+              type="button"
               onClick={() => setIsAddModalOpen(true)}
               className="flex items-center justify-center gap-2 px-6 py-4 bg-green-600 text-white font-bold rounded-2xl hover:bg-green-700 transition-all shadow-lg shadow-green-200 dark:shadow-none whitespace-nowrap"
             >
@@ -131,20 +243,24 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
 
             <div className="flex bg-gray-50 dark:bg-gray-800 p-1 rounded-2xl">
               <button 
+                type="button"
                 onClick={() => setViewMode('grid')}
                 className={cn(
                   "p-3 rounded-xl transition-all",
                   viewMode === 'grid' ? "bg-white dark:bg-gray-700 text-green-600 shadow-sm" : "text-gray-400"
                 )}
+                title="Visualização em grade"
               >
                 <Grid size={20} />
               </button>
               <button 
+                type="button"
                 onClick={() => setViewMode('list')}
                 className={cn(
                   "p-3 rounded-xl transition-all",
                   viewMode === 'list' ? "bg-white dark:bg-gray-700 text-green-600 shadow-sm" : "text-gray-400"
                 )}
+                title="Visualização em lista"
               >
                 <List size={20} />
               </button>
@@ -152,8 +268,49 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
           </div>
         </div>
 
+        {/* Multi-select Bulk Delete Action Bar */}
+        <AnimatePresence>
+          {isSelectionMode && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 rounded-2xl bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60"
+            >
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAll}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-gray-900 border border-red-200 dark:border-red-800 text-xs font-bold text-gray-700 dark:text-gray-200 hover:bg-red-100/60 transition-colors"
+                >
+                  {allFilteredSelected ? <CheckSquare size={15} className="text-red-600" /> : <Square size={15} className="text-gray-400" />}
+                  {allFilteredSelected ? 'Desmarcar Todas' : `Selecionar Todas (${filteredItems.length})`}
+                </button>
+                <span className="text-xs font-bold text-red-700 dark:text-red-300">
+                  {selectedIds.length === 0
+                    ? 'Clique nas fotos abaixo para selecionar'
+                    : `${selectedIds.length} ${selectedIds.length === 1 ? 'foto selecionada' : 'fotos selecionadas'}`}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <button
+                  type="button"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setConfirmDeleteIds([...selectedIds])}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black shadow-md transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Trash2 size={15} />
+                  Apagar Selecionadas ({selectedIds.length})
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         <div className="flex flex-wrap gap-2">
           <button 
+            type="button"
             onClick={() => setSelectedCategory('ALL')}
             className={cn(
               "px-4 py-2 rounded-xl text-xs font-bold transition-all",
@@ -165,6 +322,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
             Todos os Tipos
           </button>
           <button 
+            type="button"
             onClick={() => setSelectedCategory('MULTIDISCIPLINAR')}
             className={cn(
               "px-4 py-2 rounded-xl text-xs font-bold transition-all",
@@ -176,6 +334,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
             Multidisciplinar
           </button>
           <button 
+            type="button"
             onClick={() => setSelectedCategory('OFICINA')}
             className={cn(
               "px-4 py-2 rounded-xl text-xs font-bold transition-all",
@@ -187,6 +346,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
             Oficinas
           </button>
           <button 
+            type="button"
             onClick={() => setSelectedCategory('REUNIAO')}
             className={cn(
               "px-4 py-2 rounded-xl text-xs font-bold transition-all",
@@ -198,6 +358,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
             Reuniões
           </button>
           <button 
+            type="button"
             onClick={() => setSelectedCategory('OUTROS')}
             className={cn(
               "px-4 py-2 rounded-xl text-xs font-bold transition-all",
@@ -212,6 +373,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
 
         <div className="flex flex-wrap gap-2">
           <button 
+            type="button"
             onClick={() => setSelectedRole('ALL')}
             className={cn(
               "px-4 py-2 rounded-xl text-xs font-bold transition-all",
@@ -224,6 +386,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
           </button>
           {(Object.keys(ROLE_LABELS) as Role[]).map((role) => (
             <button 
+              type="button"
               key={role}
               onClick={() => setSelectedRole(role)}
               className={cn(
@@ -247,90 +410,176 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
               <div className="h-px flex-1 bg-gray-100 dark:bg-gray-800" />
               <h3 className="text-sm font-bold text-gray-400 uppercase tracking-widest flex items-center gap-2">
                 <Calendar size={14} />
-                {format(parseISO(date), "dd 'de' MMMM 'de' yyyy", { locale: ptBR })}
+                {date === 'sem-data' ? 'Sem data' : safeFormatDate(date, "dd 'de' MMMM 'de' yyyy", date)}
               </h3>
               <div className="h-px flex-1 bg-gray-100 dark:bg-gray-800" />
             </div>
 
             {viewMode === 'grid' ? (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
-                {dayItems.map((item) => (
-                  <motion.div
-                    layoutId={item.id}
-                    key={item.id}
-                    onClick={() => setSelectedItem(item)}
-                    className="group flex flex-col bg-white dark:bg-gray-900 rounded-[32px] overflow-hidden cursor-pointer shadow-sm hover:shadow-xl transition-all border border-gray-100 dark:border-gray-800"
-                  >
-                    <div className="relative aspect-square overflow-hidden">
-                      <img 
-                        src={item.url} 
-                        alt={item.activityType} 
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
-                        referrerPolicy="no-referrer"
-                      />
-                      <div className="absolute top-3 right-3 px-2 py-1 bg-white/90 dark:bg-gray-900/90 backdrop-blur-sm rounded-lg text-[8px] font-bold text-green-600 uppercase shadow-sm">
-                        {item.category !== 'MULTIDISCIPLINAR' ? item.category : ROLE_LABELS[item.professionalRole]}
-                      </div>
-                    </div>
-                    
-                    <div className="p-4 space-y-1.5 flex-1 flex flex-col">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-[10px] font-black text-green-600 uppercase truncate">
-                          {item.category === 'MULTIDISCIPLINAR' ? item.patientName : item.category}
-                        </p>
-                        <span className="text-[8px] text-gray-400 font-bold whitespace-nowrap">
-                          {format(parseISO(item.date), 'HH:mm')}
-                        </span>
-                      </div>
-                      <h4 className="text-xs font-bold text-gray-800 dark:text-white truncate">
-                        {item.activityType}
-                      </h4>
-                      {item.description && (
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400 line-clamp-2 leading-relaxed italic">
-                          "{item.description}"
-                        </p>
+                {dayItems.map((item) => {
+                  const isSelected = selectedIds.includes(item.id);
+                  return (
+                    <motion.div
+                      layoutId={item.id}
+                      key={item.id}
+                      onClick={() => isSelectionMode ? toggleSelectId(item.id) : setSelectedItem(item)}
+                      className={cn(
+                        "group flex flex-col bg-white dark:bg-gray-900 rounded-[32px] overflow-hidden cursor-pointer shadow-sm hover:shadow-xl transition-all border",
+                        isSelected
+                          ? "border-red-500 ring-2 ring-red-500/40 shadow-md"
+                          : "border-gray-100 dark:border-gray-800"
                       )}
-                    </div>
-                  </motion.div>
-                ))}
+                    >
+                      <div className="relative aspect-square overflow-hidden">
+                        <img 
+                          src={item.url} 
+                          alt={item.activityType} 
+                          className={cn(
+                            "w-full h-full object-cover transition-transform duration-500 group-hover:scale-110",
+                            isSelected && "brightness-90"
+                          )}
+                          referrerPolicy="no-referrer"
+                        />
+
+                        {/* Selection Checkbox OR Direct Delete Button */}
+                        {isSelectionMode ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSelectId(item.id);
+                            }}
+                            aria-label={isSelected ? 'Desmarcar foto' : 'Selecionar foto'}
+                            className={cn(
+                              "absolute top-3 left-3 w-8 h-8 rounded-xl flex items-center justify-center transition-all shadow-md border-2",
+                              isSelected
+                                ? "bg-red-600 border-white text-white"
+                                : "bg-white/90 dark:bg-gray-900/90 border-gray-300 dark:border-gray-600 text-transparent hover:border-red-500"
+                            )}
+                          >
+                            <Check size={16} strokeWidth={3} />
+                          </button>
+                        ) : canDelete && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteIds([item.id]);
+                            }}
+                            title="Apagar foto"
+                            aria-label="Apagar foto"
+                            className="absolute top-3 left-3 p-2 bg-red-600/90 hover:bg-red-600 text-white rounded-xl shadow-md backdrop-blur-sm transition-all opacity-95 sm:opacity-80 sm:group-hover:opacity-100 hover:scale-105 active:scale-95"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+
+                        <div className="absolute top-3 right-3 px-2 py-1 bg-white/90 dark:bg-gray-900/90 backdrop-blur-sm rounded-lg text-[8px] font-bold text-green-600 uppercase shadow-sm">
+                          {item.category !== 'MULTIDISCIPLINAR' ? item.category : ROLE_LABELS[item.professionalRole]}
+                        </div>
+                      </div>
+                      
+                      <div className="p-4 space-y-1.5 flex-1 flex flex-col">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-black text-green-600 uppercase truncate">
+                            {item.category === 'MULTIDISCIPLINAR' ? item.patientName : item.category}
+                          </p>
+                          <span className="text-[8px] text-gray-400 font-bold whitespace-nowrap">
+                            {safeFormatDate(item.date, 'HH:mm')}
+                          </span>
+                        </div>
+                        <h4 className="text-xs font-bold text-gray-800 dark:text-white truncate">
+                          {item.activityType}
+                        </h4>
+                        {item.description && (
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400 line-clamp-2 leading-relaxed italic">
+                            "{item.description}"
+                          </p>
+                        )}
+                      </div>
+                    </motion.div>
+                  );
+                })}
               </div>
             ) : (
               <div className="space-y-4">
-                {dayItems.map((item) => (
-                  <div 
-                    key={item.id}
-                    onClick={() => setSelectedItem(item)}
-                    className="flex items-center gap-6 p-4 bg-white dark:bg-gray-900 rounded-3xl border border-gray-100 dark:border-gray-800 hover:border-green-200 dark:hover:border-green-900/30 transition-all cursor-pointer group"
-                  >
-                    <div className="w-20 h-20 rounded-2xl overflow-hidden flex-shrink-0">
-                      <img src={item.url} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="px-2 py-0.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 text-[10px] font-bold rounded-md uppercase">
-                          {ROLE_LABELS[item.professionalRole]}
-                        </span>
-                        <span className="text-[10px] text-gray-400 font-medium">
-                          {format(parseISO(item.date), 'HH:mm')}
-                        </span>
-                      </div>
-                      <h4 className="font-bold text-gray-800 dark:text-white truncate">{item.patientName || item.category}</h4>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{item.activityType}</p>
-                      {item.description && (
-                        <p className="text-xs text-gray-400 dark:text-gray-500 mt-2 line-clamp-2 italic leading-relaxed">
-                          "{item.description}"
-                        </p>
+                {dayItems.map((item) => {
+                  const isSelected = selectedIds.includes(item.id);
+                  return (
+                    <div 
+                      key={item.id}
+                      onClick={() => isSelectionMode ? toggleSelectId(item.id) : setSelectedItem(item)}
+                      className={cn(
+                        "flex items-center gap-4 sm:gap-6 p-4 bg-white dark:bg-gray-900 rounded-3xl border transition-all cursor-pointer group",
+                        isSelected
+                          ? "border-red-500 ring-2 ring-red-500/30 bg-red-50/30 dark:bg-red-950/10"
+                          : "border-gray-100 dark:border-gray-800 hover:border-green-200 dark:hover:border-green-900/30"
                       )}
-                    </div>
-                    <div className="flex items-center gap-4 text-gray-400 group-hover:text-green-600 transition-colors">
-                      <div className="text-right hidden md:block">
-                        <p className="text-xs font-bold text-gray-700 dark:text-gray-300">{item.professionalName}</p>
-                        <p className="text-[10px]">Responsável</p>
+                    >
+                      {isSelectionMode && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectId(item.id);
+                          }}
+                          aria-label={isSelected ? 'Desmarcar foto' : 'Selecionar foto'}
+                          className={cn(
+                            "w-7 h-7 rounded-xl flex items-center justify-center shrink-0 border-2 transition-all",
+                            isSelected
+                              ? "bg-red-600 border-red-600 text-white"
+                              : "bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-transparent"
+                          )}
+                        >
+                          <Check size={15} strokeWidth={3} />
+                        </button>
+                      )}
+
+                      <div className="w-20 h-20 rounded-2xl overflow-hidden flex-shrink-0">
+                        <img src={item.url} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                       </div>
-                      <ChevronRight size={20} />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="px-2 py-0.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 text-[10px] font-bold rounded-md uppercase">
+                            {ROLE_LABELS[item.professionalRole]}
+                          </span>
+                          <span className="text-[10px] text-gray-400 font-medium">
+                            {safeFormatDate(item.date, 'HH:mm')}
+                          </span>
+                        </div>
+                        <h4 className="font-bold text-gray-800 dark:text-white truncate">{item.patientName || item.category}</h4>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{item.activityType}</p>
+                        {item.description && (
+                          <p className="text-xs text-gray-400 dark:text-gray-500 mt-2 line-clamp-2 italic leading-relaxed">
+                            "{item.description}"
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 text-gray-400 group-hover:text-green-600 transition-colors">
+                        <div className="text-right hidden md:block">
+                          <p className="text-xs font-bold text-gray-700 dark:text-gray-300">{item.professionalName}</p>
+                          <p className="text-[10px]">Responsável</p>
+                        </div>
+                        {canDelete && !isSelectionMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteIds([item.id]);
+                            }}
+                            title="Apagar foto"
+                            aria-label="Apagar foto"
+                            className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-600 hover:text-white transition-all active:scale-95"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                        <ChevronRight size={20} />
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -344,7 +593,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
             <div className="max-w-xs mx-auto">
               <h3 className="text-lg font-bold text-gray-800 dark:text-white">Nenhuma foto encontrada</h3>
               <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                Tente ajustar seus filtros ou realize novos registros nas áreas multidisciplinares.
+                Tente ajustar seus filtros ou adicione novos registros nas áreas multidisciplinares.
               </p>
             </div>
           </div>
@@ -370,6 +619,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
                   <h3 className="text-xl md:text-2xl font-black text-gray-800 dark:text-white">Adicionar Fotos</h3>
                 </div>
                 <button 
+                  type="button"
                   onClick={() => setIsAddModalOpen(false)} 
                   className="p-2 md:p-3 bg-gray-50 dark:bg-gray-800 rounded-2xl text-gray-400 hover:text-gray-600 dark:hover:text-white transition-all hover:rotate-90"
                 >
@@ -452,12 +702,14 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
 
               <div className="p-5 md:p-8 bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 flex gap-4 sticky bottom-0 z-20">
                 <button 
+                  type="button"
                   onClick={() => setIsAddModalOpen(false)}
                   className="flex-1 py-3 md:py-4 text-sm font-bold text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-2xl transition-all border border-transparent active:scale-95"
                 >
                   Cancelar
                 </button>
                 <button 
+                  type="button"
                   onClick={handleSaveNewPhotos}
                   disabled={isSaving || newPhotos.length === 0}
                   className="flex-[2] py-3 md:py-4 bg-green-600 text-white text-sm font-bold rounded-2xl hover:bg-green-700 transition-all shadow-lg shadow-green-200 dark:shadow-none disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 active:scale-95"
@@ -490,6 +742,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
                   referrerPolicy="no-referrer"
                 />
                 <button 
+                  type="button"
                   onClick={() => setSelectedItem(null)}
                   className="absolute top-4 left-4 p-2 md:top-6 md:left-6 md:p-3 bg-black/50 text-white rounded-2xl hover:bg-black/70 transition-all backdrop-blur-md active:scale-95 z-30"
                 >
@@ -507,7 +760,7 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
                     {selectedItem.activityType}
                   </h3>
                   <p className="text-[10px] md:text-sm text-gray-400 font-bold mt-1">
-                    {format(parseISO(selectedItem.date), "dd 'de' MMMM 'de' yyyy 'às' HH:mm", { locale: ptBR })}
+                    {safeFormatDate(selectedItem.date, "dd 'de' MMMM 'de' yyyy 'às' HH:mm")}
                   </p>
                 </div>
 
@@ -561,23 +814,97 @@ export const GlobalGallery: React.FC<GlobalGalleryProps> = ({
 
                 <div className="p-6 md:p-8 bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 grid grid-cols-2 gap-4 sticky bottom-0 z-20">
                   <button 
-                    onClick={() => onDownload?.(selectedItem)}
+                    type="button"
+                    onClick={() => handleDownloadItem(selectedItem)}
                     className="flex items-center justify-center gap-2 py-4 bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-2xl hover:bg-gray-100 dark:hover:bg-gray-700 transition-all active:scale-95"
                   >
                     <Download size={20} />
                     Baixar
                   </button>
-                  <button 
-                    onClick={() => {
-                      onDelete?.(selectedItem.id);
-                      setSelectedItem(null);
-                    }}
-                    className="flex items-center justify-center gap-2 py-4 bg-red-50 text-red-600 font-bold rounded-2xl hover:bg-red-100 transition-all active:scale-95"
-                  >
-                    <Trash2 size={20} />
-                    Excluir
-                  </button>
+                  {canDelete && (
+                    <button 
+                      type="button"
+                      onClick={() => setConfirmDeleteIds([selectedItem.id])}
+                      className="flex items-center justify-center gap-2 py-4 bg-red-600 text-white font-bold rounded-2xl hover:bg-red-700 transition-all shadow-md active:scale-95"
+                    >
+                      <Trash2 size={20} />
+                      Apagar Foto
+                    </button>
+                  )}
                 </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete Confirmation Modal */}
+      <AnimatePresence>
+        {confirmDeleteIds && confirmDeleteIds.length > 0 && (
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+            onClick={() => !isDeleting && setConfirmDeleteIds(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              className="w-full max-w-md bg-white dark:bg-gray-900 rounded-3xl shadow-2xl border border-gray-100 dark:border-gray-800 p-6 space-y-5"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={24} />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg font-black text-gray-900 dark:text-white">
+                    {confirmDeleteIds.length === 1
+                      ? 'Apagar esta foto?'
+                      : `Apagar ${confirmDeleteIds.length} fotos selecionadas?`}
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+                    Esta ação remove permanentemente {confirmDeleteIds.length === 1 ? 'o registro fotográfico' : 'os registros fotográficos'} da Galeria Multidisciplinar e não pode ser desfeita.
+                  </p>
+                </div>
+              </div>
+
+              {itemsPendingDeletion.length > 0 && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {itemsPendingDeletion.slice(0, 5).map(photo => (
+                    <img
+                      key={photo.id}
+                      src={photo.url}
+                      alt={photo.activityType}
+                      className="w-14 h-14 rounded-xl object-cover border border-gray-200 dark:border-gray-700 shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ))}
+                  {itemsPendingDeletion.length > 5 && (
+                    <div className="w-14 h-14 rounded-xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-xs font-black text-gray-600 dark:text-gray-300 shrink-0">
+                      +{itemsPendingDeletion.length - 5}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setConfirmDeleteIds(null)}
+                  className="flex-1 py-3 px-4 rounded-2xl bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 text-xs font-bold transition-colors disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={handleConfirmDelete}
+                  className="flex-1 py-3 px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-xs font-black shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {isDeleting ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
+                  {isDeleting ? 'Apagando...' : 'Confirmar Exclusão'}
+                </button>
               </div>
             </motion.div>
           </div>

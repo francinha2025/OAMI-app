@@ -164,7 +164,11 @@ export interface Elderly {
   entryDate: string;
   status: 'ATIVO' | 'INATIVO';
   photoUrl?: string;
-  
+
+  // A. Identificação complementar
+  maritalStatus?: string;
+  raceColor?: string;
+
   // Shared Fields
   rg?: string;
   susCard?: string;
@@ -172,20 +176,73 @@ export interface Elderly {
   phone?: string;
   responsibleName?: string;
   responsiblePhone?: string;
-  
-  // Shared Health (primarily Nursing/Physio)
+
+  // B. Informações Socioeconômicas
+  educationFormation?: string;
+  socioeconomicStatus?: string;
+  ownsProperty?: 'SIM' | 'NAO' | '';
+  hasLoans?: 'SIM' | 'NAO' | '';
+  loanDetails?: string;
+  incomeSource?: string;
+  monthlyIncome?: string;
+  socioeconomicNotes?: string;
+
+  // C. Informações Familiares e Vínculos
+  hasChildren?: 'SIM' | 'NAO' | '';
+  childrenCount?: string;
+  familyMembersNames?: string;
+  familyKinship?: string;
+  familyPhone?: string;
+  familyAddress?: string;
+  familyRelationship?: 'PROXIMA' | 'DISTANTE' | 'FRAGILIZADA' | 'INEXISTENTE' | '';
+  mainFamilyReference?: string;
+
+  // D. Informações sobre a Institucionalização
+  admissionProfessional?: string;
+  admissionReason?: string;
+  institutionalizationHistory?: string;
+  institutionalizationNotes?: string;
+
+  // E. Saúde e Bem-Estar (Shared Nursing/Physio/Nutrition + PIA)
   diseases?: string;
   medications?: string;
   allergies?: string;
   diagnoses?: string;
   physicalLimitations?: string;
-  
+  hasDisability?: 'SIM' | 'NAO' | '';
+  disabilityType?: string;
+  hasDietaryRestrictions?: 'SIM' | 'NAO' | '';
+  dietaryRestrictions?: string;
+  hasPsychoactiveSubstanceHistory?: 'SIM' | 'NAO' | '';
+  psychoactiveSubstanceDetails?: string;
+  healthNotes?: string;
+
+  // F. Participação e Convivência
+  groupActivitiesParticipation?: string;
+  preferredLeisureActivities?: string;
+  institutionalActivitiesParticipation?: string;
+  personalInterests?: string;
+  socialFollowUpObjectives?: string;
+  technicalTeamObservations?: string;
+
+  // G. Identificação do Responsável
+  responsibleKinship?: string;
+  responsibleCpf?: string;
+  responsibleAddress?: string;
+  curatorIdentification?: string;
+  emergencyContacts?: string;
+
   // Shared Education/Social (primarily Pedagogy/Social)
   schooling?: string;
   literacyLevel?: 'ALFABETIZADO' | 'ANALFABETO' | 'ALFABETIZADO_FUNCIONAL';
-  
-  // General
+
+  // H. Outras Informações
+  religion?: string;
   observations?: string;
+  additionalInfo?: string;
+
+  // Sync metadata
+  lastProfessionalSyncAt?: string;
   updatedAt?: string;
 }
 
