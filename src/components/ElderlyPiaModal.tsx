@@ -198,7 +198,7 @@ export const ElderlyPiaModal: React.FC<ElderlyPiaModalProps> = ({
               O.A.M.I. Brasileira
             </h1>
             <p className="text-xs text-emerald-100">
-              Obra de Assistência a Mendigos e Idosos Brasileira
+              Opera Assistenza Malati Impediti
             </p>
             <div className="w-44 h-px bg-emerald-400/70 mx-auto my-1.5" />
             <h2 className="text-base sm:text-lg font-bold tracking-wide uppercase">
@@ -264,8 +264,8 @@ export const ElderlyPiaModal: React.FC<ElderlyPiaModalProps> = ({
               <PairRow
                 l1="Escolaridade / Formação"
                 v1={showVal(data.educationFormation || data.schooling)}
-                l2="Situação Socioeconômica"
-                v2={showVal(data.socioeconomicStatus)}
+                l2="Renda Estimada"
+                v2={showVal(data.monthlyIncome)}
               />
               <PairRow
                 l1="Imóvel Próprio?"
@@ -273,11 +273,9 @@ export const ElderlyPiaModal: React.FC<ElderlyPiaModalProps> = ({
                 l2="Possui Empréstimos?"
                 v2={data.hasLoans === 'SIM' && data.loanDetails ? `Sim (${data.loanDetails})` : formatYesNo(data.hasLoans)}
               />
-              <PairRow
-                l1="Fonte de Renda"
-                v1={showVal(data.incomeSource)}
-                l2="Renda Estimada"
-                v2={showVal(data.monthlyIncome)}
+              <FullRow
+                label="Situação Socioeconômica"
+                value={showVal(data.socioeconomicStatus || data.incomeSource)}
               />
               <FullRow label="Outras Informações Socioeconômicas" value={showVal(data.socioeconomicNotes)} />
             </tbody>
@@ -320,7 +318,7 @@ export const ElderlyPiaModal: React.FC<ElderlyPiaModalProps> = ({
                 l1="Data de Entrada"
                 v1={formatBrazilianDate(data.entryDate)}
                 l2="Profissional do Acolhimento"
-                v2={showVal(data.admissionProfessional)}
+                v2={showVal(data.admissionProfessional, '')}
               />
               <FullRow label="Motivo do Acolhimento" value={showVal(data.admissionReason)} />
               <FullRow label="Histórico da Institucionalização" value={showVal(data.institutionalizationHistory)} />

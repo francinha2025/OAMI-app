@@ -3124,11 +3124,17 @@ const ElderlySection = ({
       }
 
       const { id: _ignoredId, ...restPayload } = payload as Elderly;
-      const cleanedData = cleanData({ ...restPayload, photoUrl: finalPhotoUrl });
 
       if (isEditModalOpen && editingElderly) {
+        // Preserve empty strings on edit so clearing any field (e.g., admissionProfessional) actually clears it in Firestore
+        const updatePayload: Record<string, any> = {};
+        Object.entries({ ...restPayload, photoUrl: finalPhotoUrl }).forEach(([key, value]) => {
+          if (key === 'id' || value === undefined || value === null) return;
+          if (typeof value === 'number' && isNaN(value)) return;
+          updatePayload[key] = typeof value === 'string' ? value.trim() : value;
+        });
         await updateDoc(doc(db, 'elderly', editingElderly.id), {
-          ...cleanedData,
+          ...updatePayload,
           updatedAt: new Date().toISOString(),
         });
         invalidatePiaSyncCache();
@@ -3136,6 +3142,7 @@ const ElderlySection = ({
         setIsEditModalOpen(false);
         setEditingElderly(null);
       } else {
+        const cleanedData = cleanData({ ...restPayload, photoUrl: finalPhotoUrl });
         await addDoc(collection(db, 'elderly'), {
           ...cleanedData,
           status: cleanedData.status || 'ATIVO',

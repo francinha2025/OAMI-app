@@ -6,6 +6,7 @@ import {
   INSTITUTION_CNPJ,
   INSTITUTION_LOGO,
 } from '../constants';
+import { getProxiedImageUrl } from './imagePreload';
 import {
   calculateAgeFromBirthDate,
   formatBrazilianDate,
@@ -81,7 +82,7 @@ async function loadImageForPdf(url?: string): Promise<LoadedImageAsset | null> {
       resolve(null);
     };
 
-    img.src = url;
+    img.src = getProxiedImageUrl(url) || url;
   });
 }
 
@@ -229,7 +230,7 @@ export async function generateElderlyPiaPDF(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.4);
   doc.setTextColor(209, 250, 229);
-  doc.text('Obra de Assistência a Mendigos e Idosos Brasileira', centerX, headerTop + 15.2, {
+  doc.text('Opera Assistenza Malati Impediti', centerX, headerTop + 15.2, {
     align: 'center',
     maxWidth: centerMaxW,
   });
@@ -362,13 +363,16 @@ export async function generateElderlyPiaPDF(
   // =========================================================================
   renderSectionTitle('B', 'Informações Socioeconômicas');
   renderPairGridTable([
-    ['Escolaridade / Formação', safeVal(data.educationFormation || data.schooling), 'Situação Socioecon.', safeVal(data.socioeconomicStatus)],
+    ['Escolaridade / Formação', safeVal(data.educationFormation || data.schooling), 'Renda Estimada', safeVal(data.monthlyIncome)],
     ['Imóvel Próprio?', formatYesNo(data.ownsProperty), 'Possui Empréstimos?', data.hasLoans === 'SIM' && data.loanDetails ? `Sim (${data.loanDetails})` : formatYesNo(data.hasLoans)],
-    ['Fonte de Renda', safeVal(data.incomeSource), 'Renda Estimada', safeVal(data.monthlyIncome)],
   ]);
+  const socioFullRows: [string, string][] = [
+    ['Situação Socioeconômica', safeVal(data.socioeconomicStatus || data.incomeSource)],
+  ];
   if (data.socioeconomicNotes) {
-    renderFullWidthRowsTable([['Outras Info. Socioeconômicas', safeVal(data.socioeconomicNotes)]]);
+    socioFullRows.push(['Outras Info. Socioeconômicas', safeVal(data.socioeconomicNotes)]);
   }
+  renderFullWidthRowsTable(socioFullRows);
 
   // =========================================================================
   // C. INFORMAÇÕES FAMILIARES E VÍNCULOS
@@ -395,7 +399,7 @@ export async function generateElderlyPiaPDF(
   // =========================================================================
   renderSectionTitle('D', 'Informações sobre a Institucionalização');
   renderPairGridTable([
-    ['Data de Entrada', formatBrazilianDate(data.entryDate), 'Profissional Acolhimento', safeVal(data.admissionProfessional)],
+    ['Data de Entrada', formatBrazilianDate(data.entryDate), 'Profissional Acolhimento', safeVal(data.admissionProfessional, '')],
   ]);
   renderFullWidthRowsTable([
     ['Motivo do Acolhimento', safeVal(data.admissionReason)],

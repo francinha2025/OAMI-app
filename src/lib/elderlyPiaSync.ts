@@ -629,11 +629,15 @@ export async function fetchAndAggregateElderlyProfessionalData(
   const latestStudy = [...socStudies].sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
 
   const benefitItems: string[] = [];
+  if (elderly.incomeSource) benefitItems.push(elderly.incomeSource);
   if (latestPia?.hasBPC) benefitItems.push('BPC/LOAS');
   if (latestPia?.hasPension) benefitItems.push('Aposentadoria / Pensão');
   if (social?.benefits && social.benefits.length > 0) {
     const realBenefits = social.benefits.filter((b) => b !== 'NENHUM');
     if (realBenefits.length > 0) benefitItems.push(...realBenefits);
+  }
+  if (social?.benefitStatus && social.benefitStatus !== 'NAO_POSSUI') {
+    benefitItems.push(`Situação: ${social.benefitStatus}`);
   }
   if (latestStudy?.socialConditions) benefitItems.push(latestStudy.socialConditions);
 
@@ -648,19 +652,6 @@ export async function fetchAndAggregateElderlyProfessionalData(
     applyIfBlank('hasLoans', latestPia.hasLoans ? 'SIM' : 'NAO', 'PIA');
   }
   applyIfBlank('loanDetails', social?.loanDetails || latestPia?.loanDetails, 'Serviço Social / PIA');
-
-  applyIfBlank(
-    'incomeSource',
-    uniqueJoined([
-      social?.benefits?.filter((b) => b !== 'NENHUM').join(', '),
-      social?.benefitStatus && social.benefitStatus !== 'NAO_POSSUI'
-        ? `Situação: ${social.benefitStatus}`
-        : '',
-      latestPia?.hasBPC ? 'BPC' : '',
-      latestPia?.hasPension ? 'Aposentadoria/Pensão' : '',
-    ]),
-    'Serviço Social'
-  );
 
   const detectedIncome = social?.income || latestPia?.monthlyIncome;
   if (detectedIncome && detectedIncome > 0) {
@@ -747,15 +738,7 @@ export async function fetchAndAggregateElderlyProfessionalData(
   const latestPedHistory = pedHistories[0];
   const latestRisk = [...socRisks].sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
 
-  applyIfBlank(
-    'admissionProfessional',
-    uniqueJoined([
-      latestStudy?.registeredBy,
-      latestPia?.responsible,
-      latestPsychAssess?.registeredBy,
-    ]),
-    'Serviço Social / Psicologia'
-  );
+  // Profissional responsável pelo acolhimento é estritamente manual (nunca preenchido automaticamente)
   applyIfBlank(
     'admissionReason',
     uniqueJoined([

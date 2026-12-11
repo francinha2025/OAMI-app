@@ -2,6 +2,7 @@ import { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, Width
 import { saveAs } from 'file-saver';
 import { INSTITUTION_NAME, INSTITUTION_LOGO } from '../constants';
 import { appendAgeToName, formatTextWithAges } from './utils';
+import { preloadImageBytes } from './imagePreload';
 
 interface WordOptions {
   title: string;
@@ -32,22 +33,15 @@ export const generateMultiSectionWord = async ({
   const subtitle = rawSubtitle ? formatTextWithAges(rawSubtitle) : undefined;
   
   let logoImageRun: ImageRun | null = null;
-  try {
-    const response = await fetch(INSTITUTION_LOGO, {
-      referrerPolicy: "no-referrer",
-      cache: "force-cache"
-    });
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    const buffer = await response.arrayBuffer();
+  const logoImg = await preloadImageBytes(INSTITUTION_LOGO);
+  if (logoImg) {
     logoImageRun = new ImageRun({
-      data: new Uint8Array(buffer),
+      data: logoImg.bytes,
       transformation: {
         width: 80,
         height: 80,
       },
     } as any);
-  } catch (e) {
-    console.error("Error fetching logo for Word", e);
   }
 
   const sectionsContent: any[] = [];
@@ -209,25 +203,17 @@ export const generateModernWord = async ({
 }: WordOptions) => {
   const title = formatTextWithAges(rawTitle);
   const subtitle = rawSubtitle ? formatTextWithAges(rawSubtitle) : undefined;
-  // Try to fetch the logo for the Word document
+  // Preload logo via same-origin proxy for the Word document
   let logoImageRun: ImageRun | null = null;
-  try {
-    const response = await fetch(INSTITUTION_LOGO, {
-      referrerPolicy: "no-referrer",
-      cache: "force-cache"
-    });
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    const buffer = await response.arrayBuffer();
+  const logoImg = await preloadImageBytes(INSTITUTION_LOGO);
+  if (logoImg) {
     logoImageRun = new ImageRun({
-      data: new Uint8Array(buffer),
+      data: logoImg.bytes,
       transformation: {
         width: 80,
         height: 80,
       },
     } as any);
-  } catch (e) {
-    console.error("Error fetching logo for Word", e);
-    // Silent fail for logo, better generate report without logo than fail completely
   }
 
   const tableHeader = new TableRow({

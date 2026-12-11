@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { INSTITUTION_LOGO, INSTITUTION_NAME } from '../constants';
 import { appendAgeToName, formatTextWithAges } from './utils';
+import { preloadImageBytes } from './imagePreload';
 
 interface PDFOptions {
   title: string;
@@ -40,21 +41,8 @@ export const generateModernPDF = async ({
   const secondaryGreen: [number, number, number] = [5, 150, 105]; // #059669
   const lightGray: [number, number, number] = [249, 250, 251];
 
-  // Pre-load logo to avoid jspdf URL issues
-  let logoData: string | ArrayBuffer | null = null;
-  if (institutionLogo) {
-    try {
-      const response = await fetch(institutionLogo, {
-        referrerPolicy: "no-referrer",
-        cache: "force-cache"
-      });
-      if (response.ok) {
-        logoData = await response.arrayBuffer();
-      }
-    } catch (e) {
-      console.error("Error pre-loading logo", e);
-    }
-  }
+  // Pre-load logo via same-origin proxy to avoid CORS/jsPDF URL issues
+  const logoImg = await preloadImageBytes(institutionLogo);
 
   // Header Letterhead Function (Drawn on every page top)
   const drawLetterhead = (doc: jsPDF) => {
@@ -63,12 +51,12 @@ export const generateModernPDF = async ({
     doc.rect(0, 0, pageWidth, 12, 'F');
 
     // Institution Logo
-    const hasLogo = !!logoData;
-    if (logoData) {
+    const hasLogo = !!logoImg;
+    if (logoImg) {
       try {
-        doc.addImage(new Uint8Array(logoData as ArrayBuffer), 'PNG', 14, 15, 22, 22);
+        doc.addImage(logoImg.bytes, logoImg.format, 14, 15, 22, 22);
       } catch (e) {
-        console.error("Error adding logo to PDF", e);
+        console.warn("Error adding logo to PDF", e);
       }
     }
 
@@ -298,20 +286,8 @@ export const generateMultiSectionPDF = async ({
   const secondaryGreen: [number, number, number] = [5, 150, 105]; // #059669
   const lightGray: [number, number, number] = [249, 250, 251];
 
-  // Pre-load logo to avoid jspdf URL issues
-  let logoData: string | ArrayBuffer | null = null;
-  if (institutionLogo) {
-    try {
-      const response = await fetch(institutionLogo, {
-        referrerPolicy: "no-referrer",
-        cache: "force-cache"
-      });
-      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-      logoData = await response.arrayBuffer();
-    } catch (e) {
-      console.error("Error pre-loading logo", e);
-    }
-  }
+  // Pre-load logo via same-origin proxy to avoid CORS/jsPDF URL issues
+  const logoImg = await preloadImageBytes(institutionLogo);
 
   // Header Letterhead Function
   const drawLetterhead = (doc: jsPDF) => {
@@ -320,12 +296,12 @@ export const generateMultiSectionPDF = async ({
     doc.rect(0, 0, pageWidth, 12, 'F');
 
     // Institution Logo
-    const hasLogo = !!logoData;
-    if (logoData) {
+    const hasLogo = !!logoImg;
+    if (logoImg) {
       try {
-        doc.addImage(new Uint8Array(logoData as ArrayBuffer), 'PNG', 14, 15, 22, 22);
+        doc.addImage(logoImg.bytes, logoImg.format, 14, 15, 22, 22);
       } catch (e) {
-        console.error("Error adding logo to PDF", e);
+        console.warn("Error adding logo to PDF", e);
       }
     }
 
@@ -602,33 +578,20 @@ export const generateTreasuryReceiptPDF = async ({
   const primaryGreen: [number, number, number] = isMaterial ? [14, 116, 144] : [16, 185, 129]; // #0e7490 for material, #10b981 for financial
   const darkGreen: [number, number, number] = isMaterial ? [21, 94, 117] : [6, 95, 70];
 
-  // Pre-load logo
-  let logoData: string | ArrayBuffer | null = null;
-  if (institutionLogo) {
-    try {
-      const response = await fetch(institutionLogo, {
-        referrerPolicy: "no-referrer",
-        cache: "force-cache"
-      });
-      if (response.ok) {
-        logoData = await response.arrayBuffer();
-      }
-    } catch (e) {
-      console.error("Error pre-loading logo for receipt PDF", e);
-    }
-  }
+  // Pre-load logo via same-origin proxy
+  const logoImg = await preloadImageBytes(institutionLogo);
 
   // Top Bar
   doc.setFillColor(primaryGreen[0], primaryGreen[1], primaryGreen[2]);
   doc.rect(0, 0, pageWidth, 12, 'F');
 
   // Header Logo
-  const hasLogo = !!logoData;
-  if (logoData) {
+  const hasLogo = !!logoImg;
+  if (logoImg) {
     try {
-      doc.addImage(new Uint8Array(logoData as ArrayBuffer), 'PNG', 14, 16, 28, 28);
+      doc.addImage(logoImg.bytes, logoImg.format, 14, 16, 28, 28);
     } catch (e) {
-      console.error("Error drawing logo in receipt PDF", e);
+      console.warn("Error drawing logo in receipt PDF", e);
     }
   }
 
@@ -837,30 +800,22 @@ export const generateTreasuryFinancialReportPDF = async ({
   const roseRed: [number, number, number] = [225, 29, 72];
   const emeraldGreen: [number, number, number] = [5, 150, 105];
 
-  // Pre-load logo
-  let logoData: string | ArrayBuffer | null = null;
-  if (INSTITUTION_LOGO) {
-    try {
-      const response = await fetch(INSTITUTION_LOGO, { referrerPolicy: "no-referrer", cache: "force-cache" });
-      if (response.ok) logoData = await response.arrayBuffer();
-    } catch (e) {
-      console.error("Error pre-loading logo", e);
-    }
-  }
+  // Pre-load logo via same-origin proxy
+  const logoImg = await preloadImageBytes(INSTITUTION_LOGO);
 
   // Header Bar
   doc.setFillColor(...primaryGreen);
   doc.rect(0, 0, pageWidth, 12, 'F');
 
-  if (logoData) {
+  if (logoImg) {
     try {
-      doc.addImage(new Uint8Array(logoData as ArrayBuffer), 'PNG', 14, 16, 26, 26);
+      doc.addImage(logoImg.bytes, logoImg.format, 14, 16, 26, 26);
     } catch (e) {
-      console.error("Error adding logo", e);
+      console.warn("Error adding logo", e);
     }
   }
 
-  const hasLogo = !!logoData;
+  const hasLogo = !!logoImg;
   const startX = hasLogo ? 45 : 14;
 
   // Institution Metadata

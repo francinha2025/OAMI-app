@@ -71,6 +71,77 @@ async function startServer() {
 
   // --- API ROUTES FIRST ---
 
+  // Safe image proxy for PDF/Word document exports (avoids browser CORS errors on external image hosts)
+  app.get("/api/proxy-image", async (req, res) => {
+    try {
+      const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+      if (!rawUrl) {
+        res.status(400).json({ error: "Missing url parameter" });
+        return;
+      }
+
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        res.status(400).json({ error: "Invalid URL" });
+        return;
+      }
+
+      if (parsed.protocol !== "https:") {
+        res.status(400).json({ error: "Only HTTPS image URLs are allowed" });
+        return;
+      }
+
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host === "::1" ||
+        host.endsWith(".local") ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      ) {
+        res.status(403).json({ error: "Blocked host" });
+        return;
+      }
+
+      const upstream = await fetch(parsed.toString(), {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; OAMI-Document-Exporter/1.0)",
+          "Accept": "image/*,*/*;q=0.8",
+        },
+        redirect: "follow",
+      });
+
+      if (!upstream.ok) {
+        res.status(upstream.status).end();
+        return;
+      }
+
+      const contentType = upstream.headers.get("content-type") || "image/jpeg";
+      if (!contentType.toLowerCase().startsWith("image/")) {
+        res.status(415).json({ error: "Upstream resource is not an image" });
+        return;
+      }
+
+      const arrayBuffer = await upstream.arrayBuffer();
+      if (arrayBuffer.byteLength > 10 * 1024 * 1024) {
+        res.status(413).json({ error: "Image too large" });
+        return;
+      }
+
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.send(Buffer.from(arrayBuffer));
+    } catch (error: any) {
+      console.warn("[proxy-image] Upstream fetch failed:", error?.message || error);
+      res.status(502).end();
+    }
+  });
+
   // Caregiver Voice Transcript Refiner (without hallucinating)
   app.post("/api/gemini/refine-caregiver-speech", async (req, res) => {
     try {

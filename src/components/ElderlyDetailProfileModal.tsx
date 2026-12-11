@@ -289,14 +289,13 @@ export const ElderlyDetailProfileModal: React.FC<ElderlyDetailProfileModalProps>
               {/* B. INFORMAÇÕES SOCIOECONÔMICAS */}
               <InfoBlock code="B" title="Informações Socioeconômicas">
                 <InfoField label="Escolaridade / Formação" value={displayText(data.educationFormation || data.schooling)} source={sources.educationFormation} />
-                <InfoField label="Situação Socioeconômica" value={displayText(data.socioeconomicStatus)} source={sources.socioeconomicStatus} />
+                <InfoField label="Situação Socioeconômica" value={displayText(data.socioeconomicStatus || data.incomeSource)} source={sources.socioeconomicStatus} />
                 <InfoField label="Possui Imóvel Próprio?" value={formatYesNo(data.ownsProperty)} source={sources.ownsProperty} />
                 <InfoField
                   label="Possui Empréstimos?"
                   value={data.hasLoans === 'SIM' && data.loanDetails ? `Sim — ${data.loanDetails}` : formatYesNo(data.hasLoans)}
                   source={sources.hasLoans}
                 />
-                <InfoField label="Fonte de Renda" value={displayText(data.incomeSource)} source={sources.incomeSource} />
                 <InfoField label="Renda Estimada" value={displayText(data.monthlyIncome)} source={sources.monthlyIncome} />
                 <InfoField label="Outras Informações Socioeconômicas" value={displayText(data.socioeconomicNotes)} source={sources.socioeconomicNotes} fullWidth />
               </InfoBlock>

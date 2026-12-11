@@ -83,7 +83,7 @@ const createEmptyForm = (defaultProfessionalName?: string): Partial<Elderly> => 
 
   // D. Institucionalização
   entryDate: new Date().toISOString().split('T')[0],
-  admissionProfessional: defaultProfessionalName || '',
+  admissionProfessional: '',
   admissionReason: '',
   institutionalizationHistory: '',
   institutionalizationNotes: '',
@@ -159,6 +159,8 @@ export const ElderlyCompleteFormModal: React.FC<ElderlyCompleteFormModalProps> =
         ...base,
         ...initialElderly,
         naturalidade: initialElderly.naturalidade || initialElderly.naturalness || '',
+        socioeconomicStatus: initialElderly.socioeconomicStatus || initialElderly.incomeSource || '',
+        incomeSource: '',
         gender: initialElderly.gender || 'F',
         status: initialElderly.status || 'ATIVO',
         literacyLevel: initialElderly.literacyLevel || 'ALFABETIZADO',
@@ -657,16 +659,6 @@ export const ElderlyCompleteFormModal: React.FC<ElderlyCompleteFormModalProps> =
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className={labelClass}>Fonte de Renda</label>
-                  <input
-                    type="text"
-                    placeholder="Ex: Benefício Previdenciário INSS, BPC, Sem renda"
-                    className={inputClass}
-                    value={formData.incomeSource || ''}
-                    onChange={(e) => setField('incomeSource', e.target.value)}
-                  />
-                </div>
                 <div>
                   <label className={labelClass}>Renda Mensal Estimada</label>
                   <input
